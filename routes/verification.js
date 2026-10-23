@@ -351,24 +351,27 @@ router.post('/aadhaar/verify', serviceAuthMiddleware, async (req, res) => {
 
         const rawFrontBuf = parseImageBuffer(targetFront);
         const rawBackBuf = parseImageBuffer(targetBack);
-        const frontBuf = await cropImageWithJimp(rawFrontBuf, targetFrontCrop);
-        const backBuf = await cropImageWithJimp(rawBackBuf, targetBackCrop);
+        const [frontBuf, backBuf] = await Promise.all([
+          cropImageWithJimp(rawFrontBuf, targetFrontCrop),
+          cropImageWithJimp(rawBackBuf, targetBackCrop),
+        ]);
 
         const cfVerificationId = `eh_aadhaar_${crypto.randomUUID().replace(/-/g, '')}`;
 
-        const frontOcr = await smartOcrService.submitAadhaarOcr({
-          verificationId: `${cfVerificationId}_f`,
-          fileBuffer: frontBuf,
-          mimeType: 'image/jpeg',
-          side: 'front',
-        });
-
-        const backOcr = await smartOcrService.submitAadhaarOcr({
-          verificationId: `${cfVerificationId}_b`,
-          fileBuffer: backBuf,
-          mimeType: 'image/jpeg',
-          side: 'back',
-        });
+        const [frontOcr, backOcr] = await Promise.all([
+          smartOcrService.submitAadhaarOcr({
+            verificationId: `${cfVerificationId}_f`,
+            fileBuffer: frontBuf,
+            mimeType: 'image/jpeg',
+            side: 'front',
+          }),
+          smartOcrService.submitAadhaarOcr({
+            verificationId: `${cfVerificationId}_b`,
+            fileBuffer: backBuf,
+            mimeType: 'image/jpeg',
+            side: 'back',
+          }),
+        ]);
 
         // 1. Validate front OCR mapping and document verification status
         const frontValidation = validateOcrMappedResult(frontOcr.mapped);
@@ -465,11 +468,16 @@ router.post('/aadhaar/verify', serviceAuthMiddleware, async (req, res) => {
       logger.warn('⚠️ Cashfree Aadhaar verification error', {
         userId,
         error: cfErr.message,
+        statusCode: cfErr.statusCode,
+        code: cfErr.code,
       });
-      return res.status(400).json(errorResponse(
+      const statusCode = cfErr.statusCode || (cfErr.code === 'ECONNABORTED' || cfErr.code === 'ETIMEDOUT' ? 504 : 400);
+      return res.status(statusCode >= 400 ? statusCode : 500).json(errorResponse(
         cfErr.message || 'Aadhaar verification failed with Cashfree provider',
-        'Invalid Aadhaar card or document could not be verified by Cashfree',
-        'CASHFREE_VERIFICATION_FAILED'
+        statusCode >= 500
+          ? 'Verification service timed out or encountered an upstream error. Please try again.'
+          : 'Invalid Aadhaar card or document could not be verified by Cashfree',
+        cfErr.code || 'CASHFREE_VERIFICATION_FAILED'
       ));
     }
 
