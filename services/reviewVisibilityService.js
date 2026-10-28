@@ -105,15 +105,46 @@ async function resolveSessionVisibilityById(verificationId, userId) {
   }
 
   return resolveSessionVisibility(session);
-
 }
 
+async function syncVerifiedAadhaarProfile(session, verification) {
+  const now = new Date();
+  try {
+    const result = await userService.updateAadhaarVerificationStatus(session.userId, {
+      isAadhaarVerified: true,
+      aadhaarVerifiedAt: verification?.verifiedAt || now.toISOString(),
+      maskedAadhaar: verification?.maskedAadhaar || session.ocr?.maskedAadhaar,
+      verifiedData: {
+        name: verification?.verifiedData?.name,
+        dob: verification?.verifiedData?.dob,
+        gender: verification?.verifiedData?.gender,
+        yearOfBirth: verification?.verifiedData?.yearOfBirth,
+      },
+    });
 
+    if (!result.success) {
+      logger.error('reviewVisibility: User Service Aadhaar sync failed; reconciliation will retry', redactForLog({
+        userId: session.userId,
+        status: result.status,
+        error: result.error,
+      }));
+      return false;
+    }
+
+    session.ocr = { ...(session.ocr || {}), profileSyncedAt: now };
+    await session.save();
+    return true;
+  } catch (error) {
+    logger.error('reviewVisibility: User Service Aadhaar sync failed; reconciliation will retry', redactForLog({
+      userId: session.userId,
+      error: error.message,
+    }));
+    return false;
+  }
+}
 
 /**
-
  * internalStatus completed → user sees verified + profile sync.
-
  */
 
 async function promoteToVisibleVerified(session) {
@@ -170,45 +201,7 @@ async function promoteToVisibleVerified(session) {
 
 
 
-  try {
-
-    await userService.updateAadhaarVerificationStatus(session.userId, {
-
-      isAadhaarVerified: true,
-
-      aadhaarVerifiedAt: now.toISOString(),
-
-      maskedAadhaar: verification?.maskedAadhaar || updated.ocr?.maskedAadhaar,
-
-      verifiedData: {
-
-        name: verification?.verifiedData?.name,
-
-        dob: verification?.verifiedData?.dob,
-
-        gender: verification?.verifiedData?.gender,
-
-        yearOfBirth: verification?.verifiedData?.yearOfBirth,
-
-      },
-
-    });
-
-    updated.ocr = { ...(updated.ocr || {}), profileSyncedAt: now };
-
-    await updated.save();
-
-  } catch (e) {
-
-    logger.error('reviewVisibility: profile sync failed (non-blocking)', redactForLog({
-
-      userId: session.userId,
-
-      error: e.message,
-
-    }));
-
-  }
+  await syncVerifiedAadhaarProfile(updated, verification);
 
 
 
@@ -385,11 +378,8 @@ module.exports = {
   resolveSessionVisibilityById,
 
   promoteToVisibleVerified,
-
   promoteToVisibleFailed,
-
   processDueReviewVisibility,
-
+  syncVerifiedAadhaarProfile,
 };
-
 

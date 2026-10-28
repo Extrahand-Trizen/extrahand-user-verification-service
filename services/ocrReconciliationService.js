@@ -4,7 +4,10 @@
 
 const KycSession = require('../models/KycSession');
 const Verification = require('../models/Verification');
-const { processDueReviewVisibility } = require('./reviewVisibilityService');
+const {
+  processDueReviewVisibility,
+  syncVerifiedAadhaarProfile,
+} = require('./reviewVisibilityService');
 const { OCR_REVIEW_CONFIG } = require('../config/ocrReview.config');
 const logger = require('../config/logger');
 
@@ -37,8 +40,9 @@ async function reconcileProfileSyncGaps() {
 
   let fixed = 0;
   for (const s of sessions) {
-    await processDueReviewVisibility();
-    fixed += 1;
+    const verification = await Verification.findByUserIdAndType(s.userId, 'aadhaar');
+    const synced = await syncVerifiedAadhaarProfile(s, verification);
+    if (synced) fixed += 1;
   }
   return { checked: sessions.length, fixed };
 }

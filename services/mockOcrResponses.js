@@ -35,6 +35,10 @@ function buildMockOcrRaw({ verificationId, side }) {
       blur: false,
       glare: false,
       partial_document: false,
+      partially_present: false,
+      obscured: false,
+      face_present: side !== 'back',
+      face_clear: side !== 'back',
     },
   };
 

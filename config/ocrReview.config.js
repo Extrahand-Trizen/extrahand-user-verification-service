@@ -109,31 +109,26 @@ function computeVisibleToUserAt(now = new Date()) {
  */
 
 function computeVisibleFailureAt(now = new Date()) {
-
   const minutes = randomMinutesInRange(
-
     OCR_REVIEW_CONFIG.failureVisibilityMinutesMin,
-
     OCR_REVIEW_CONFIG.failureVisibilityMinutesMax
-
   );
-
   return new Date(now.getTime() + minutes * 60 * 1000);
+}
 
+function computeImagePurgeAt(success, now = new Date()) {
+  const retentionMs = success
+    ? OCR_REVIEW_CONFIG.imageRetentionHoursSuccess * 60 * 60 * 1000
+    : OCR_REVIEW_CONFIG.imageRetentionDaysFailure * 24 * 60 * 60 * 1000;
+  return new Date(now.getTime() + retentionMs);
 }
 
 
-
 module.exports = {
-
   OCR_REVIEW_CONFIG,
-
   computeVisibleToUserAt,
-
   computeVisibleFailureAt,
-
+  computeImagePurgeAt,
   randomMinutesInRange,
-
 };
-
 

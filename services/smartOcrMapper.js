@@ -39,6 +39,12 @@ function mapOcrResponse(raw, side = 'front') {
 
   const verificationStatus =
     raw.verification_status || raw.verificationStatus || raw.status || null;
+  const documentType =
+    raw.document_type ||
+    raw.documentType ||
+    raw.data?.document_type ||
+    raw.data?.documentType ||
+    null;
 
   const uid = doc.uid || doc.aadhaar_number || doc.aadhaarNumber;
   const lastFour =
@@ -57,6 +63,10 @@ function mapOcrResponse(raw, side = 'front') {
 
   const fraudSummary = extractFraudSummary(fraud);
   const qualitySummary = extractQualitySummary(quality);
+  const qualitySignalsReported = {
+    face_present: Object.prototype.hasOwnProperty.call(quality, 'face_present'),
+    face_clear: Object.prototype.hasOwnProperty.call(quality, 'face_clear'),
+  };
   const qrSummary = extractQrSummary(qr);
   const qrValidationStatus = qr.status || qrSummary.status || null;
 
@@ -72,6 +82,7 @@ function mapOcrResponse(raw, side = 'front') {
 
   return {
     side,
+    documentType,
     verificationStatus,
     providerRefId: raw.reference_id || raw.ref_id || raw.referenceId || null,
     maskedAadhaar,
@@ -82,6 +93,7 @@ function mapOcrResponse(raw, side = 'front') {
     address: doc.address || qr.address || qr.structured_address || null,
     fraudSummary,
     qualitySummary,
+    qualitySignalsReported,
     qrValidationStatus,
     qrSummary,
     // Never expose downstream:

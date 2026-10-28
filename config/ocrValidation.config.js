@@ -4,11 +4,10 @@
  */
 
 const OCR_VALIDATION_CONFIG = {
-  /** Hard-reject fraud signals (initially permissive — only obvious forgery) */
+  /** Reject clear forgery signals; other provider warnings are retained for review. */
   fraud: {
     hardReject: {
       is_forged: true,
-      // is_overwritten: true, // enable when ops ready
     },
     softFlags: [
       'is_screenshot',
@@ -16,26 +15,26 @@ const OCR_VALIDATION_CONFIG = {
       'is_photo_imposed',
       'is_overwritten',
     ],
-    maxSoftFlagsBeforeReject: 99, // permissive: effectively never auto-reject on soft flags
-  },
-
-  /** Quality — warn only; do not hard-fail on blur/glare initially */
-  quality: {
-    hardReject: {},
-    softFlags: ['blur', 'glare', 'partially_present', 'obscured'],
-    requireFacePresent: false,
-    requireFaceClear: false,
-    requireQrPresent: false,
     maxSoftFlagsBeforeReject: 99,
   },
 
-  /** QR validation */
+  /** Treat quality flags as warnings because Cashfree may flag usable photos. */
+  quality: {
+    hardReject: {},
+    softFlags: ['blur', 'glare', 'partially_present', 'obscured'],
+    requireFrontFacePresent: true,
+    requireFrontFaceClear: true,
+    requireBackFaceAbsent: true,
+    maxSoftFlagsBeforeReject: 99,
+  },
+
+  /** QR status is used when available but is not returned for every OCR result. */
   qr: {
-    requireSecureStatus: false, // when true, qr_details.status must be SECURE
+    requireSecureStatus: false,
     acceptedStatuses: ['SECURE', 'VALID', 'SUCCESS'],
   },
 
-  /** Cross-side consistency (front vs back) — future tuning */
+  /** Cross-side consistency (front vs back). */
   consistency: {
     requireMatchingLastFour: true,
     requireMatchingName: false,

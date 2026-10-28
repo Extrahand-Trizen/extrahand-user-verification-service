@@ -1,6 +1,16 @@
 const axios = require('axios');
 const logger = require('../config/logger');
 
+function getServiceRequestErrorMessage(error) {
+  if (error.response?.status === 401) {
+    return 'User Service rejected service authentication; check X-Service-Auth and the shared SERVICE_AUTH_TOKEN';
+  }
+  if (error.response?.status === 403) {
+    return 'User Service rejected SERVICE_AUTH_TOKEN; configure the same token in both services';
+  }
+  return error.response?.data?.message || error.response?.data?.error || error.message;
+}
+
 /**
  * User Service Client
  * Handles communication with the User Service to update user profiles
@@ -23,31 +33,24 @@ class UserService {
    * @returns {Promise<Object>} Response from user service
    */
   async updateAadhaarVerificationStatus(userId, verificationData = {}) {
+    const url = `${this.baseURL.replace(/\/+$/, '')}/api/v1/profiles/${encodeURIComponent(userId)}/verification/aadhaar`;
+    const requestPayload = {
+      ...verificationData,
+      isAadhaarVerified: true,
+      aadhaarVerifiedAt: verificationData.aadhaarVerifiedAt || new Date().toISOString(),
+    };
+
     try {
-      if (!this.serviceAuthToken) {
+      const serviceAuthToken = this.serviceAuthToken?.trim();
+      if (!serviceAuthToken) {
         throw new Error('SERVICE_AUTH_TOKEN not configured');
       }
 
-      // ✨ FIX: Use PATCH /api/v1/profiles/:uid/verification/aadhaar endpoint with service auth
-      // This is the correct endpoint for service-to-service Aadhaar verification updates
-      const url = `${this.baseURL}/api/v1/profiles/${userId}/verification/aadhaar`;
-      
-      const requestPayload = {
-        isAadhaarVerified: true,
-        aadhaarVerifiedAt: new Date().toISOString(),
-        ...verificationData
-      };
-      
       logger.info('📞 [USER SERVICE] Calling User Service to update Aadhaar verification', {
         userId,
         url,
         method: 'PATCH',
-        payload: requestPayload,
-        headers: {
-          'X-Service-Auth': '***',
-          'X-Service-Name': 'verification-service',
-          'X-User-Id': userId
-        }
+        fields: Object.keys(requestPayload),
       });
 
       // ✨ FIX: Use PATCH method (not PUT) for the verification endpoint
@@ -57,7 +60,7 @@ class UserService {
         {
           headers: {
             'Content-Type': 'application/json',
-            'X-Service-Auth': this.serviceAuthToken,
+            'X-Service-Auth': serviceAuthToken,
             'X-Service-Name': 'verification-service',
             'X-User-Id': userId,
             // Add Authorization header with service token for service-to-service auth
@@ -67,11 +70,27 @@ class UserService {
         }
       );
 
+      const savedProfile = response.data?.profile;
+      if (response.data?.success === false || savedProfile?.isAadhaarVerified !== true) {
+        const errorMessage =
+          response.data?.error || 'User Service did not confirm the Aadhaar verification update';
+        logger.error('❌ [USER SERVICE] Aadhaar verification update was not confirmed', {
+          userId,
+          status: response.status,
+          error: errorMessage,
+        });
+        return {
+          success: false,
+          error: errorMessage,
+          status: response.status,
+        };
+      }
+
       logger.info('✅ [USER SERVICE] User Service updated Aadhaar verification status', {
         userId,
         status: response.status,
         statusText: response.statusText,
-        responseData: response.data
+        isAadhaarVerified: savedProfile.isAadhaarVerified,
       });
 
       return {
@@ -86,13 +105,11 @@ class UserService {
         statusText: error.response?.statusText,
         responseData: error.response?.data,
         requestUrl: url,
-        requestPayload: requestPayload
       });
 
-      // Don't throw - log and return failure so verification can still succeed
       return {
         success: false,
-        error: error.message,
+        error: getServiceRequestErrorMessage(error),
         status: error.response?.status
       };
     }
@@ -371,15 +388,16 @@ class UserService {
    */
   async getUserProfile(userId) {
     try {
-      if (!this.serviceAuthToken) {
+      const serviceAuthToken = this.serviceAuthToken?.trim();
+      if (!serviceAuthToken) {
         throw new Error('SERVICE_AUTH_TOKEN not configured');
       }
 
-      const url = `${this.baseURL}/api/v1/profiles/${userId}`;
+      const url = `${this.baseURL.replace(/\/+$/, '')}/api/v1/profiles/internal/${encodeURIComponent(userId)}`;
       
       const response = await axios.get(url, {
         headers: {
-          'X-Service-Auth': this.serviceAuthToken,
+          'X-Service-Auth': serviceAuthToken,
           'X-Service-Name': 'verification-service',
           'X-User-Id': userId
         },
@@ -394,16 +412,17 @@ class UserService {
       logger.error('❌ Failed to get user profile from User Service', {
         userId,
         error: error.message,
-        status: error.response?.status
+        status: error.response?.status,
+        responseData: error.response?.data,
       });
 
       return {
         success: false,
-        error: error.message
+        error: getServiceRequestErrorMessage(error),
+        status: error.response?.status,
       };
     }
   }
 }
 
 module.exports = new UserService();
-

@@ -50,6 +50,12 @@ function redactOcrObject(obj, depth = 0) {
   return out;
 }
 
+function objectKeys(value) {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.keys(value)
+    : [];
+}
+
 /**
  * Full Cashfree OCR body safe for terminal logs (keeps name/dob/address; masks UID).
  * @param {object} raw
@@ -65,8 +71,15 @@ function formatCashfreeResponseForLog(raw) {
   const quality = raw.quality_checks || raw.qualityChecks || {};
 
   return {
+    responseShape: {
+      topLevelKeys: objectKeys(raw),
+      dataKeys: objectKeys(raw.data),
+      resultKeys: objectKeys(raw.result),
+      payloadKeys: objectKeys(raw.payload),
+    },
     verification_id: raw.verification_id || raw.verificationId || null,
     verification_status: raw.verification_status || raw.verificationStatus || null,
+    provider_status: raw.status || null,
     document_type: raw.document_type || raw.documentType || null,
     reference_id: raw.reference_id || raw.ref_id || raw.referenceId || null,
     document_fields: redactOcrObject(docFields),
@@ -123,7 +136,9 @@ function extractQualitySummary(qualityChecks = {}) {
   return {
     blur: !!qualityChecks.blur,
     glare: !!qualityChecks.glare,
-    partially_present: !!qualityChecks.partially_present,
+    partially_present: !!(
+      qualityChecks.partially_present ?? qualityChecks.partial_document
+    ),
     obscured: !!qualityChecks.obscured,
     face_present: !!qualityChecks.face_present,
     face_clear: !!qualityChecks.face_clear,
@@ -195,6 +210,7 @@ function sanitizeCashfreeResponse(raw) {
     sanitized: true,
     verification_id: raw.verification_id || raw.verificationId || null,
     verification_status: raw.verification_status || raw.verificationStatus || null,
+    provider_status: raw.status || null,
     document_type: raw.document_type || raw.documentType || null,
     maskedAadhaar: lastFour ? maskFromLastFour(lastFour) : REDACTED,
     fraudSummary: extractFraudSummary(fraud),
@@ -207,6 +223,7 @@ function sanitizeCashfreeResponse(raw) {
 module.exports = {
   sanitizeCashfreeResponse,
   formatCashfreeResponseForLog,
+  objectKeys,
   logCashfreeResponseToTerminal,
   buildPersistableOcrMetadata,
   extractFraudSummary,

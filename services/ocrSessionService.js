@@ -36,7 +36,11 @@ const { generateOcrStorageKey, extensionFromMime } = require('../utils/storageKe
 
 const { validateOcrImageUpload, buildCashfreeOcrVerificationId } = require('../utils/validationHelpers');
 
-const { OCR_REVIEW_CONFIG, computeVisibleFailureAt } = require('../config/ocrReview.config');
+const {
+  OCR_REVIEW_CONFIG,
+  computeVisibleFailureAt,
+  computeImagePurgeAt,
+} = require('../config/ocrReview.config');
 
 const { redactForLog } = require('../utils/loggerRedaction');
 
@@ -270,22 +274,6 @@ async function loadUserSession(verificationId, userId) {
 
 
 
-function schedulePurgeAt(success) {
-
-  const now = Date.now();
-
-  if (success) {
-
-    return new Date(now + OCR_REVIEW_CONFIG.imageRetentionHoursSuccess * 60 * 60 * 1000);
-
-  }
-
-  return new Date(now + OCR_REVIEW_CONFIG.imageRetentionMinutesFailure * 60 * 1000);
-
-}
-
-
-
 /**
 
  * Internal failure — user still sees under_review until visibleFailureAt (lazy resolve).
@@ -308,7 +296,7 @@ async function failSession(session, reason, code) {
 
     ...session.ocr,
 
-    purgeScheduledAt: schedulePurgeAt(false),
+    purgeScheduledAt: computeImagePurgeAt(false),
 
   };
 
@@ -392,22 +380,115 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
 
   await kycVaultStorage.putObject(storageKey, buffer, mimetype);
 
+  const uploadedAt = new Date();
+  if (side === 'front') {
+    session.ocr = {
+      ...session.ocr,
+      frontImageKey: storageKey,
+      frontMimeType: mimetype,
+      frontUploadedAt: uploadedAt,
+    };
+    session.internalStatus = 'awaiting_back';
+    session.status = 'awaiting_back';
+    session.visibleStatus = 'pending';
+    await session.save();
 
+    return {
+      ...(await resolveAndBuildStatus(session)),
+      side: 'front',
+    };
+  }
+
+  if (!session.ocr?.frontImageKey) {
+    await kycVaultStorage.deleteObject(storageKey);
+    const err = new Error('Upload the Aadhaar front image before the back image');
+    err.statusCode = 409;
+    err.code = 'AADHAAR_FRONT_REQUIRED';
+    throw err;
+  }
+
+  const frontVerificationId = buildCashfreeOcrVerificationId('ocrf');
+  let frontResult;
+  let frontBuffer;
+  try {
+    frontBuffer = await kycVaultStorage.getObjectBuffer(session.ocr.frontImageKey);
+    if (Buffer.from(frontBuffer).equals(buffer)) {
+      await kycVaultStorage.deleteObject(storageKey);
+      return {
+        ...(await resolveAndBuildStatus(session)),
+        side: 'back',
+        softFailure: true,
+        code: 'DUPLICATE_AADHAAR_SIDE',
+        failureReason: 'Upload the Aadhaar back image, not the same image twice.',
+      };
+    }
+
+    frontResult = await smartOcrService.submitAadhaarOcr({
+      verificationId: frontVerificationId,
+      fileBuffer: frontBuffer,
+      mimeType: session.ocr.frontMimeType || 'image/jpeg',
+      side: 'front',
+    });
+  } catch (error) {
+    await kycVaultStorage.deleteObject(storageKey);
+    throw error;
+  }
+
+  const frontMapped = frontResult.mapped;
+  const frontSideExtracted = buildSideExtracted(frontMapped, frontResult.raw, 'front');
+  const frontValidation = validateOcrMappedResult(frontMapped);
+  if (!frontValidation.accepted) {
+    session.ocr = {
+      ...session.ocr,
+      backImageKey: storageKey,
+      backUploadedAt: uploadedAt,
+      pendingFailureReason: frontValidation.rejectReason,
+      pendingFailureCode: frontValidation.code,
+    };
+    await failSession(session, frontValidation.rejectReason, frontValidation.code);
+    return {
+      ...(await resolveAndBuildStatus(session)),
+      side: 'front',
+      softFailure: true,
+      code: frontValidation.code,
+      failureReason: frontValidation.rejectReason,
+    };
+  }
+
+  session.ocr = {
+    ...session.ocr,
+    frontOcrAt: new Date(),
+    cashfreeVerificationIdFront: frontVerificationId,
+    fraudSummary: frontMapped.fraudSummary,
+    qualitySummary: frontMapped.qualitySummary,
+    qrValidationStatus: frontMapped.qrValidationStatus,
+    maskedAadhaar: frontMapped.maskedAadhaar,
+    frontExtracted: frontSideExtracted,
+    backImageKey: storageKey,
+    backUploadedAt: uploadedAt,
+  };
+  await session.save();
 
   const cfVerificationId = buildCashfreeOcrVerificationId(`ocr${side[0]}`);
-
-  const { mapped, raw } = await smartOcrService.submitAadhaarOcr({
-
-    verificationId: cfVerificationId,
-
-    fileBuffer: buffer,
-
-    mimeType: mimetype,
-
-    side,
-
-  });
-
+  let ocrResult;
+  try {
+    ocrResult = await smartOcrService.submitAadhaarOcr({
+      verificationId: cfVerificationId,
+      fileBuffer: buffer,
+      mimeType: mimetype,
+      side,
+    });
+  } catch (error) {
+    await kycVaultStorage.deleteObject(storageKey);
+    session.ocr = {
+      ...session.ocr,
+      backImageKey: undefined,
+      backUploadedAt: undefined,
+    };
+    await session.save();
+    throw error;
+  }
+  const { mapped, raw } = ocrResult;
   const sideExtracted = buildSideExtracted(mapped, raw, side);
 
 
@@ -415,48 +496,6 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
   const validation = validateOcrMappedResult(mapped);
 
   if (!validation.accepted) {
-
-    const failedAt = new Date();
-
-    if (side === 'front') {
-
-      session.ocr = {
-
-        ...session.ocr,
-
-        frontImageKey: storageKey,
-
-        frontUploadedAt: failedAt,
-
-        pendingFailureReason: validation.rejectReason,
-
-        pendingFailureCode: validation.code,
-
-      };
-
-      session.internalStatus = 'awaiting_back';
-
-      session.status = 'awaiting_back';
-
-      session.visibleStatus = 'pending';
-
-      await session.save();
-
-      return {
-
-        ...(await resolveAndBuildStatus(session)),
-
-        side: 'front',
-
-        softFailure: true,
-
-        code: validation.code,
-
-        failureReason: validation.rejectReason,
-
-      };
-
-    }
     await kycVaultStorage.deleteObject(storageKey);
 
     session.ocr = {
@@ -465,15 +504,11 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
 
       backImageKey: storageKey,
 
-      backUploadedAt: failedAt,
+      backUploadedAt: uploadedAt,
 
     };
 
-    const pendingReason = session.ocr?.pendingFailureReason || validation.rejectReason;
-
-    const pendingCode = session.ocr?.pendingFailureCode || validation.code;
-
-    await failSession(session, pendingReason, pendingCode);
+    await failSession(session, validation.rejectReason, validation.code);
 
     const refreshed = await KycSession.findByVerificationId(verificationId);
 
@@ -495,68 +530,12 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
 
   const now = new Date();
 
-
-
-  if (side === 'front') {
-
-    const frontExtracted = sideExtracted;
-
-    session.ocr = {
-
-      ...session.ocr,
-
-      frontImageKey: storageKey,
-
-      frontUploadedAt: now,
-
-      frontOcrAt: now,
-
-      cashfreeVerificationIdFront: cfVerificationId,
-
-      fraudSummary: mapped.fraudSummary,
-
-      qualitySummary: mapped.qualitySummary,
-
-      qrValidationStatus: mapped.qrValidationStatus,
-
-      maskedAadhaar: mapped.maskedAadhaar || session.ocr?.maskedAadhaar,
-
-      frontExtracted,
-
-    };
-
-    session.internalStatus = 'awaiting_back';
-
-    session.status = 'awaiting_back';
-
-    session.visibleStatus = 'pending';
-
-    await session.save();
-
-
-
-    return {
-
-      ...(await resolveAndBuildStatus(session)),
-
-      side: 'front',
-
-      warnings: validation.warnings,
-
-      extracted: toPublicExtracted(frontExtracted),
-
-    };
-
-  }
-
-
-
   const consistency = validateFrontBackConsistency(
-
-    { maskedAadhaar: session.ocr?.maskedAadhaar },
-
+    {
+      maskedAadhaar: session.ocr?.maskedAadhaar,
+      name: session.ocr?.frontExtracted?.name,
+    },
     mapped
-
   );
 
   if (!consistency.accepted) {
@@ -583,51 +562,30 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
 
 
 
-  if (session.ocr?.pendingFailureReason) {
-
-    session.ocr = {
-
-      ...session.ocr,
-
-      backImageKey: storageKey,
-
-      backUploadedAt: now,
-
-      backOcrAt: now,
-
-      cashfreeVerificationIdBack: cfVerificationId,
-
-      backExtracted: sideExtracted,
-
-    };
-
-    await session.save();
-
-    const pendingReason = session.ocr.pendingFailureReason;
-
-    const pendingCode = session.ocr.pendingFailureCode;
-
-    await failSession(session, pendingReason, pendingCode);
-
+  const hasBothReadableSides = Boolean(
+    session.ocr?.frontImageKey &&
+      storageKey &&
+      session.ocr?.frontExtracted?.aadhaarLast4 &&
+      session.ocr?.frontExtracted?.name &&
+      sideExtracted.aadhaarLast4 &&
+      sideExtracted.address,
+  );
+  if (!hasBothReadableSides) {
+    await kycVaultStorage.deleteObject(storageKey);
+    await failSession(
+      session,
+      'Both readable Aadhaar front and back images are required',
+      'AADHAAR_SIDES_INCOMPLETE',
+    );
     const refreshed = await KycSession.findByVerificationId(verificationId);
-
     return {
-
       ...(await resolveAndBuildStatus(refreshed)),
-
       side: 'back',
-
       softFailure: true,
-
-      code: pendingCode,
-
-      failureReason: pendingReason,
-
+      code: 'AADHAAR_SIDES_INCOMPLETE',
+      failureReason: 'Both readable Aadhaar front and back images are required',
     };
-
   }
-
-
 
   session.internalStatus = 'processing';
 
@@ -657,7 +615,7 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
 
     merged,
 
-    purgeScheduledAt: schedulePurgeAt(true),
+    purgeScheduledAt: computeImagePurgeAt(true),
 
   };
 
@@ -793,7 +751,7 @@ async function cancelSession(userId, verificationId) {
 
     ...session.ocr,
 
-    purgeScheduledAt: schedulePurgeAt(false),
+    purgeScheduledAt: computeImagePurgeAt(false),
 
   };
 
@@ -832,5 +790,3 @@ module.exports = {
   resolveAndBuildStatus,
 
 };
-
-

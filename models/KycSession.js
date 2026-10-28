@@ -116,6 +116,7 @@ const KycSessionSchema = new Schema(
     ocr: {
       frontImageKey: String,
       backImageKey: String,
+      frontMimeType: String,
       frontUploadedAt: Date,
       backUploadedAt: Date,
       frontOcrAt: Date,
