@@ -5,11 +5,13 @@ const Verification = require('../models/Verification');
 const KycSession = require('../models/KycSession');
 const { getVerificationProvider } = require('../services/providerFactory');
 const digilockerService = require('../services/digilockerService');
+const smartOcrService = require('../services/smartOcrService');
 const { finalizeDigilockerSession } = require('../services/digilockerCompletionService');
 const { assertNoActiveOcrSession } = require('../services/sessionExclusionService');
 const { serviceAuthMiddleware } = require('../middleware/auth');
 const userService = require('../services/userService');
 const { isValidAadhaarFormat, cleanAadhaarNumber, maskAadhaar, isValidGstinFormat, cleanGstinNumber, maskGSTIN } = require('../utils/validation');
+const { validateOcrMappedResult, validateFrontBackConsistency } = require('../services/ocrValidationService');
 const { successResponse, errorResponse, getClientIp } = require('../utils/helpers');
 const logger = require('../config/logger');
 const axios = require('axios');
@@ -17,6 +19,23 @@ const axios = require('axios');
 // =====================================================
 // FEATURE FLAGS
 // =====================================================
+function formatAddressObject(addr) {
+  if (!addr) return undefined;
+  if (typeof addr === 'string') {
+    return { line1: addr };
+  }
+  if (typeof addr === 'object') {
+    return {
+      line1: addr.line1 || addr.house || addr.street || addr.address || (typeof addr === 'string' ? addr : ''),
+      line2: addr.line2 || addr.locality || addr.district || '',
+      city: addr.city || addr.district || '',
+      state: addr.state || '',
+      pincode: addr.pincode || addr.pinCode || addr.pin || '',
+    };
+  }
+  return undefined;
+}
+
 const FEATURES = {
   AADHAAR: process.env.FEATURE_AADHAAR !== 'false', // ✅ ENABLED by default
   AADHAAR_OCR: process.env.FEATURE_AADHAAR_OCR === 'true',
@@ -211,6 +230,499 @@ router.post('/aadhaar/digilocker/initiate', serviceAuthMiddleware, async (req, r
     ));
   }
 });
+
+/**
+ * POST /api/v1/verification/aadhaar/verify
+ * Direct Aadhaar document verification with Cashfree (Front & Back images + Aadhaar number)
+ */
+router.post('/aadhaar/verify', serviceAuthMiddleware, async (req, res) => {
+  try {
+    if (!FEATURES.AADHAAR) {
+      return res.status(503).json(errorResponse(
+        'Aadhaar verification is temporarily disabled',
+        'This feature is currently unavailable',
+        'FEATURE_DISABLED'
+      ));
+    }
+
+    const userId = req.headers['x-user-id'] || req.body.userId;
+    const {
+      aadhaarNumber,
+      aadhaarFrontImage,
+      aadhaarBackImage,
+      frontImage,
+      backImage,
+      aadhaarFrontCrop,
+      aadhaarBackCrop,
+      frontCrop,
+      backCrop,
+    } = req.body;
+    const targetFront = (aadhaarFrontImage || frontImage || '').trim();
+    const targetBack = (aadhaarBackImage || backImage || '').trim();
+    const targetFrontCrop = aadhaarFrontCrop || frontCrop;
+    const targetBackCrop = aadhaarBackCrop || backCrop;
+
+    if (!userId) {
+      return res.status(400).json(errorResponse('Missing required field: userId', 'User ID is required'));
+    }
+
+    const cleanNum = aadhaarNumber ? cleanAadhaarNumber(aadhaarNumber) : '';
+    if (cleanNum && !isValidAadhaarFormat(cleanNum)) {
+      return res.status(400).json(errorResponse('Invalid Aadhaar format', 'Aadhaar number must be 12 digits starting with 2-9'));
+    }
+
+    if (!targetFront || !targetBack) {
+      return res.status(400).json(errorResponse('Missing required image files', 'Both front and back Aadhaar card images are required'));
+    }
+
+    let maskedAadhaar = cleanNum ? maskAadhaar(cleanNum) : null;
+
+    logger.info('🔀 [VERIFICATION SERVICE] Direct Aadhaar document verification initiated', {
+      userId,
+      maskedAadhaar: maskedAadhaar || 'From Card Image',
+      hasFront: !!targetFront,
+      hasBack: !!targetBack,
+      hasFrontCrop: !!targetFrontCrop,
+      hasBackCrop: !!targetBackCrop,
+    });
+
+    let result;
+    try {
+      const provider = getVerificationProvider(process.env);
+      if (provider && typeof provider.verifyAadhaarDocument === 'function') {
+        result = await provider.verifyAadhaarDocument({
+          userId,
+          aadhaarNumber: cleanNum,
+          frontImage: targetFront,
+          backImage: targetBack,
+        });
+      } else if (smartOcrService && typeof smartOcrService.submitAadhaarOcr === 'function') {
+        const parseImageBuffer = (imgStr) => {
+          if (Buffer.isBuffer(imgStr)) return imgStr;
+          if (typeof imgStr === 'string' && imgStr.startsWith('data:image/')) {
+            const base64Data = imgStr.split(',')[1];
+            return Buffer.from(base64Data, 'base64');
+          }
+          if (typeof imgStr === 'string') {
+            return Buffer.from(imgStr, 'base64');
+          }
+          return Buffer.from(imgStr);
+        };
+
+        const cropImageWithJimp = async (imgBuf, cropBox) => {
+          if (!cropBox || typeof cropBox !== 'object') {
+            return imgBuf;
+          }
+          const xNorm = cropBox.xNorm ?? cropBox.x ?? 0;
+          const yNorm = cropBox.yNorm ?? cropBox.y ?? 0;
+          const widthNorm = cropBox.widthNorm ?? cropBox.width ?? 1;
+          const heightNorm = cropBox.heightNorm ?? cropBox.height ?? 1;
+
+          if (widthNorm >= 0.99 && heightNorm >= 0.99 && xNorm <= 0.01 && yNorm <= 0.01) {
+            return imgBuf;
+          }
+
+          try {
+            const { Jimp } = require('jimp');
+            const image = await Jimp.read(imgBuf);
+            const origW = image.bitmap.width;
+            const origH = image.bitmap.height;
+
+            const cropX = Math.max(0, Math.floor(xNorm * origW));
+            const cropY = Math.max(0, Math.floor(yNorm * origH));
+            const cropW = Math.min(origW - cropX, Math.ceil(widthNorm * origW));
+            const cropH = Math.min(origH - cropY, Math.ceil(heightNorm * origH));
+
+            if (cropW > 10 && cropH > 10 && (cropW < origW || cropH < origH || cropX > 0 || cropY > 0)) {
+              image.crop({ x: cropX, y: cropY, w: cropW, h: cropH });
+              const croppedBuffer = await image.getBuffer('image/jpeg');
+              logger.info('✂️ [VERIFICATION SERVICE] Image successfully cropped server-side', {
+                original: `${origW}x${origH}`,
+                cropped: `${cropW}x${cropH}`,
+                cropBox: { xNorm, yNorm, widthNorm, heightNorm },
+              });
+              return croppedBuffer;
+            }
+          } catch (err) {
+            logger.warn('⚠️ Server-side image crop warning (using raw buffer fallback)', { error: err.message });
+          }
+          return imgBuf;
+        };
+
+        const rawFrontBuf = parseImageBuffer(targetFront);
+        const rawBackBuf = parseImageBuffer(targetBack);
+        const [frontBuf, backBuf] = await Promise.all([
+          cropImageWithJimp(rawFrontBuf, targetFrontCrop),
+          cropImageWithJimp(rawBackBuf, targetBackCrop),
+        ]);
+
+        const cfVerificationId = `eh_aadhaar_${crypto.randomUUID().replace(/-/g, '')}`;
+
+        const [frontOcr, backOcr] = await Promise.all([
+          smartOcrService.submitAadhaarOcr({
+            verificationId: `${cfVerificationId}_f`,
+            fileBuffer: frontBuf,
+            mimeType: 'image/jpeg',
+            side: 'front',
+          }),
+          smartOcrService.submitAadhaarOcr({
+            verificationId: `${cfVerificationId}_b`,
+            fileBuffer: backBuf,
+            mimeType: 'image/jpeg',
+            side: 'back',
+          }),
+        ]);
+
+        // 1. Validate front OCR mapping and document verification status
+        const frontValidation = validateOcrMappedResult(frontOcr.mapped);
+        if (!frontValidation.accepted) {
+          logger.warn('Aadhaar front OCR validation rejected', {
+            userId,
+            reason: frontValidation.rejectReason,
+            code: frontValidation.code,
+            verificationStatus: frontOcr.mapped?.verificationStatus,
+          });
+          return res.status(400).json(errorResponse(
+            frontValidation.rejectReason || 'Front Aadhaar card image could not be verified',
+            'Invalid Aadhaar front image. Please upload a clear photo of the front side of your Aadhaar card.',
+            frontValidation.code || 'AADHAAR_FRONT_INVALID'
+          ));
+        }
+
+        // 2. Validate back OCR mapping and document verification status
+        const backValidation = validateOcrMappedResult(backOcr.mapped);
+        if (!backValidation.accepted) {
+          logger.warn('Aadhaar back OCR validation rejected', {
+            userId,
+            reason: backValidation.rejectReason,
+            code: backValidation.code,
+            verificationStatus: backOcr.mapped?.verificationStatus,
+          });
+          return res.status(400).json(errorResponse(
+            backValidation.rejectReason || 'Back Aadhaar card image could not be verified',
+            'Invalid Aadhaar back image. Please upload a clear photo of the back side of your Aadhaar card.',
+            backValidation.code || 'AADHAAR_BACK_INVALID'
+          ));
+        }
+
+        // 3. Validate consistency between front and back documents
+        const consistency = validateFrontBackConsistency(frontOcr.mapped, backOcr.mapped);
+        if (!consistency.accepted) {
+          logger.warn('Aadhaar front and back mismatch', {
+            userId,
+            reason: consistency.rejectReason,
+            code: consistency.code,
+          });
+          return res.status(400).json(errorResponse(
+            consistency.rejectReason || 'Front and back documents do not match',
+            'The front and back images appear to belong to different documents. Please upload front and back of the same Aadhaar card.',
+            consistency.code || 'AADHAAR_SIDES_MISMATCH'
+          ));
+        }
+
+        const frontName = frontOcr.mapped?.name;
+        const frontAadhaar = frontOcr.mapped?.maskedAadhaar;
+        const frontDob = frontOcr.mapped?.dob;
+        const backAddr = backOcr.mapped?.address;
+
+        // 4. Ensure essential Aadhaar fields were actually extracted from the images
+        if (!frontName && !frontAadhaar && !frontDob) {
+          logger.warn('Aadhaar OCR could not extract vital front details', { userId });
+          return res.status(400).json(errorResponse(
+            'Unable to extract Aadhaar details from front image',
+            'The uploaded front image does not appear to be a readable Aadhaar card. Please upload clear photos.',
+            'AADHAAR_EXTRACTION_FAILED'
+          ));
+        }
+
+        if (!backAddr && !backOcr.mapped?.maskedAadhaar) {
+          logger.warn('Aadhaar OCR could not extract back details or address', { userId });
+          return res.status(400).json(errorResponse(
+            'Unable to extract address from back image',
+            'The uploaded back image does not appear to contain a readable Aadhaar address. Please upload clear photos.',
+            'AADHAAR_BACK_EXTRACTION_FAILED'
+          ));
+        }
+
+        // 5. If Aadhaar number was provided, verify it matches the extracted card
+        if (cleanNum && frontAadhaar) {
+          const ocrLastFour = frontAadhaar.replace(/\D/g, '').slice(-4);
+          if (ocrLastFour && cleanNum.slice(-4) !== ocrLastFour) {
+            return res.status(400).json(errorResponse(
+              'Aadhaar number does not match uploaded card',
+              'The entered Aadhaar number does not match the digits on the uploaded Aadhaar card.',
+              'AADHAAR_NUMBER_MISMATCH'
+            ));
+          }
+        }
+
+        result = {
+          success: true,
+          status: 'verified',
+          maskedAadhaar: frontAadhaar || backOcr.mapped?.maskedAadhaar || maskedAadhaar,
+          frontData: frontOcr.mapped,
+          backData: backOcr.mapped,
+        };
+      }
+    } catch (cfErr) {
+      logger.warn('⚠️ Cashfree Aadhaar verification error', {
+        userId,
+        error: cfErr.message,
+        statusCode: cfErr.statusCode,
+        code: cfErr.code,
+      });
+      const statusCode = cfErr.statusCode || (cfErr.code === 'ECONNABORTED' || cfErr.code === 'ETIMEDOUT' ? 504 : 400);
+      return res.status(statusCode >= 400 ? statusCode : 500).json(errorResponse(
+        cfErr.message || 'Aadhaar verification failed with Cashfree provider',
+        statusCode >= 500
+          ? 'Verification service timed out or encountered an upstream error. Please try again.'
+          : 'Invalid Aadhaar card or document could not be verified by Cashfree',
+        cfErr.code || 'CASHFREE_VERIFICATION_FAILED'
+      ));
+    }
+
+    const now = new Date();
+    let verification = await Verification.findByUserIdAndType(userId, 'aadhaar');
+    if (!verification) {
+      verification = new Verification({
+        userId,
+        type: 'aadhaar',
+        provider: 'cashfree',
+        verificationMethod: 'aadhaar_ocr',
+        verificationSource: 'self_service_api',
+        consent: {
+          given: true,
+          givenAt: now,
+          consentVersion: 'v1.0',
+          consentText: 'User consented to Aadhaar verification via OCR & OTP',
+        },
+        initiatedAt: now,
+      });
+    }
+
+    if (!maskedAadhaar) {
+      maskedAadhaar = result.frontData?.maskedAadhaar || result.backData?.maskedAadhaar || null;
+    }
+
+    verification.maskedAadhaar = maskedAadhaar;
+    verification.ocrMetadata = {
+      ...verification.ocrMetadata,
+      ocrStatus: 'VERIFIED',
+      frontData: result.frontData,
+      backData: result.backData,
+      internalCompletedAt: now,
+    };
+    const targetAddr = result.backData?.address || result.frontData?.address;
+    const extractedName = result.frontData?.name || result.backData?.name;
+    const extractedDob = result.frontData?.dob || result.backData?.dob;
+    const extractedGender = result.frontData?.gender || result.backData?.gender;
+
+    verification.verifiedData = {
+      name: extractedName,
+      dob: extractedDob,
+      gender: extractedGender,
+      address: formatAddressObject(targetAddr),
+    };
+
+    // Smart OCR verification complete - image-only verification marks as verified
+    verification.status = 'verified';
+    verification.verifiedAt = now;
+    await verification.save();
+
+    return res.json(successResponse({
+      ...result,
+      status: 'verified',
+      overallStatus: 'verified',
+      ocrStatus: 'VERIFIED',
+      maskedAadhaar,
+      name: extractedName,
+      dob: extractedDob,
+      gender: extractedGender,
+      address: formatAddressObject(targetAddr),
+      frontData: result.frontData,
+      backData: result.backData,
+    }, 'Aadhaar document Smart OCR verified successfully'));
+  } catch (error) {
+    logger.error('❌ Error in /aadhaar/verify', { error: error.message });
+    return res.status(500).json(errorResponse(error.message, 'Aadhaar verification failed'));
+  }
+});
+
+/**
+ * POST /api/v1/verification/aadhaar/otp/generate
+ * Initiate Cashfree Aadhaar OTP generation
+ */
+router.post('/aadhaar/otp/generate', serviceAuthMiddleware, async (req, res) => {
+  try {
+    if (!FEATURES.AADHAAR) {
+      return res.status(503).json(errorResponse(
+        'Aadhaar verification is temporarily disabled',
+        'This feature is currently unavailable',
+        'FEATURE_DISABLED'
+      ));
+    }
+
+    const userId = req.headers['x-user-id'] || req.body.userId;
+    const { aadhaarNumber } = req.body;
+
+    if (!userId) {
+      return res.status(400).json(errorResponse('Missing required field: userId', 'User ID is required'));
+    }
+    if (!aadhaarNumber) {
+      return res.status(400).json(errorResponse('Missing required field: aadhaarNumber', 'Aadhaar number is required'));
+    }
+
+    const cleanNum = cleanAadhaarNumber(aadhaarNumber);
+    if (!isValidAadhaarFormat(cleanNum)) {
+      return res.status(400).json(errorResponse('Invalid Aadhaar format', 'Aadhaar number must be 12 digits starting with 2-9'));
+    }
+
+    const provider = getVerificationProvider(process.env);
+    if (!provider || typeof provider.generateAadhaarOTP !== 'function') {
+      return res.status(500).json(errorResponse('Aadhaar OTP provider not configured', 'OTP service unavailable'));
+    }
+
+    logger.info('🔄 Generating Aadhaar OTP via Cashfree', { userId, maskedAadhaar: maskAadhaar(cleanNum) });
+    const otpResult = await provider.generateAadhaarOTP(cleanNum);
+
+    if (!otpResult.success || !otpResult.refId) {
+      return res.status(400).json(errorResponse(otpResult.message || 'Failed to generate Aadhaar OTP', 'OTP generation failed'));
+    }
+
+    const now = new Date();
+    let verification = await Verification.findByUserIdAndType(userId, 'aadhaar');
+    if (!verification) {
+      verification = new Verification({
+        userId,
+        type: 'aadhaar',
+        provider: 'cashfree',
+        verificationMethod: 'aadhaar_otp',
+        verificationSource: 'self_service_api',
+        consent: {
+          given: true,
+          givenAt: now,
+          consentVersion: 'v1.0',
+          consentText: 'User consented to Aadhaar OTP verification',
+        },
+        initiatedAt: now,
+      });
+    }
+
+    verification.refId = String(otpResult.refId);
+    verification.maskedAadhaar = maskAadhaar(cleanNum);
+    verification.otpSent = true;
+    verification.otpSentAt = now;
+    verification.otpExpiresAt = new Date(now.getTime() + 10 * 60 * 1000);
+    verification.status = 'otp_sent';
+    await verification.save();
+
+    return res.json(successResponse({
+      refId: String(otpResult.refId),
+      maskedAadhaar: maskAadhaar(cleanNum),
+      message: otpResult.message || 'OTP sent successfully to registered mobile',
+    }, 'Aadhaar OTP generated successfully'));
+  } catch (error) {
+    logger.error('❌ Error in /aadhaar/otp/generate', { error: error.message });
+    return res.status(error.statusCode || 500).json(errorResponse(error.message, 'Failed to generate Aadhaar OTP'));
+  }
+});
+
+/**
+ * POST /api/v1/verification/aadhaar/otp/verify
+ * Verify Cashfree Aadhaar OTP
+ */
+router.post('/aadhaar/otp/verify', serviceAuthMiddleware, async (req, res) => {
+  try {
+    if (!FEATURES.AADHAAR) {
+      return res.status(503).json(errorResponse(
+        'Aadhaar verification is temporarily disabled',
+        'This feature is currently unavailable',
+        'FEATURE_DISABLED'
+      ));
+    }
+
+    const userId = req.headers['x-user-id'] || req.body.userId;
+    const { refId, otp, aadhaarNumber } = req.body;
+
+    if (!userId || !refId || !otp) {
+      return res.status(400).json(errorResponse('Missing required fields', 'userId, refId, and otp are required'));
+    }
+
+    const provider = getVerificationProvider(process.env);
+    if (!provider || typeof provider.verifyAadhaarOTP !== 'function') {
+      return res.status(500).json(errorResponse('Aadhaar OTP provider not configured', 'OTP service unavailable'));
+    }
+
+    logger.info('🔄 Verifying Aadhaar OTP via Cashfree', { userId, refId, otpLength: otp.length });
+    const verifyResult = await provider.verifyAadhaarOTP(refId, otp);
+
+    if (!verifyResult.success || verifyResult.status !== 'verified') {
+      return res.status(400).json(errorResponse(verifyResult.message || 'Invalid OTP', 'Aadhaar OTP verification failed'));
+    }
+
+    const now = new Date();
+    let verification = await Verification.findByUserIdAndType(userId, 'aadhaar');
+    if (!verification) {
+      verification = new Verification({
+        userId,
+        type: 'aadhaar',
+        provider: 'cashfree',
+        verificationMethod: 'aadhaar_otp',
+        verificationSource: 'self_service_api',
+        consent: {
+          given: true,
+          givenAt: now,
+          consentVersion: 'v1.0',
+          consentText: 'User consented to Aadhaar verification',
+        },
+        initiatedAt: now,
+      });
+    }
+
+    verification.otpVerified = true;
+    verification.otpVerifiedAt = now;
+    if (verifyResult.maskedAadhaar) {
+      verification.maskedAadhaar = verifyResult.maskedAadhaar;
+    } else if (aadhaarNumber) {
+      verification.maskedAadhaar = maskAadhaar(cleanAadhaarNumber(aadhaarNumber));
+    }
+
+    const vData = verifyResult.verifiedData || {};
+    const rawAddr = vData.address || verification.verifiedData?.address;
+    verification.verifiedData = {
+      ...verification.verifiedData,
+      name: vData.name || verification.verifiedData?.name,
+      dob: vData.yearOfBirth ? String(vData.yearOfBirth) : (vData.dob || verification.verifiedData?.dob),
+      gender: vData.gender || verification.verifiedData?.gender,
+      address: formatAddressObject(rawAddr),
+    };
+
+    const isOcrVerified = verification.ocrMetadata?.ocrStatus === 'VERIFIED';
+    if (isOcrVerified) {
+      verification.status = 'verified';
+      verification.verifiedAt = now;
+    } else {
+      verification.status = 'otp_verified'; // OTP verified, waiting for OCR
+    }
+    await verification.save();
+
+    return res.json(successResponse({
+      success: true,
+      refId,
+      otpVerified: true,
+      ocrVerified: isOcrVerified,
+      overallStatus: verification.status,
+      maskedAadhaar: verification.maskedAadhaar,
+      verifiedData: verification.verifiedData,
+      message: 'Aadhaar OTP verified successfully',
+    }, 'Aadhaar OTP verified'));
+  } catch (error) {
+    const errorMsg = error?.message || (typeof error === 'string' ? error : 'Aadhaar OTP verification failed');
+    logger.error('❌ Error in /aadhaar/otp/verify', { error: errorMsg });
+    return res.status(error?.statusCode || 400).json(errorResponse(errorMsg, 'Aadhaar OTP verification failed'));
+  }
+});
+
 
 /**
  * GET /api/v1/verification/aadhaar/digilocker/status

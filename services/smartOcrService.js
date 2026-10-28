@@ -140,7 +140,8 @@ class SmartOcrService {
           ? 'Cashfree 403: enable Smart OCR on your account and whitelist your server IP in Cashfree dashboard (Verification → IP whitelisting).'
           : cfBody?.message || err.message;
       const wrapped = new Error(hint);
-      wrapped.statusCode = status || 502;
+      const isTimeout = err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT' || /timeout/i.test(err.message || '');
+      wrapped.statusCode = status || (isTimeout ? 504 : 502);
       wrapped.code = cfBody?.code || err.code;
       throw wrapped;
     }
