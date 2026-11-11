@@ -496,8 +496,6 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
   const validation = validateOcrMappedResult(mapped);
 
   if (!validation.accepted) {
-    await kycVaultStorage.deleteObject(storageKey);
-
     session.ocr = {
 
       ...session.ocr,
@@ -539,9 +537,6 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
   );
 
   if (!consistency.accepted) {
-
-    await kycVaultStorage.deleteObject(storageKey);
-
     await failSession(session, consistency.rejectReason, consistency.code);
 
     const refreshed = await KycSession.findByVerificationId(verificationId);
@@ -571,7 +566,6 @@ async function uploadSide(userId, verificationId, side, { buffer, mimetype, size
       sideExtracted.address,
   );
   if (!hasBothReadableSides) {
-    await kycVaultStorage.deleteObject(storageKey);
     await failSession(
       session,
       'Both readable Aadhaar front and back images are required',

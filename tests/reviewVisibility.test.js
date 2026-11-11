@@ -8,7 +8,13 @@ const {
   randomMinutesInRange,
 } = require('../config/ocrReview.config');
 const userService = require('../services/userService');
-const { syncVerifiedAadhaarProfile } = require('../services/reviewVisibilityService');
+const {
+  promoteToVisibleFailed,
+  syncVerifiedAadhaarProfile,
+} = require('../services/reviewVisibilityService');
+const KycSession = require('../models/KycSession');
+const Verification = require('../models/Verification');
+const kycVaultStorage = require('../services/kycVaultStorage');
 
 test('randomMinutesInRange stays within bounds', () => {
   for (let i = 0; i < 20; i += 1) {
@@ -96,6 +102,42 @@ test('successful User Service sync records profileSyncedAt', async () => {
     assert.equal(saveCalls, 1);
   } finally {
     userService.updateAadhaarVerificationStatus = originalUpdate;
+  }
+});
+
+test('promoting a failed session keeps images for operations review', async () => {
+  const originals = {
+    findOneAndUpdate: KycSession.findOneAndUpdate,
+    findByUserIdAndType: Verification.findByUserIdAndType,
+    deleteObjects: kycVaultStorage.deleteObjects,
+  };
+  const updated = {
+    _id: 'session-1',
+    userId: 'user-1',
+    verification_id: 'verification-1',
+    visibleStatus: 'failed',
+    ocr: { frontImageKey: 'front-key', backImageKey: 'back-key' },
+  };
+  let deletedKeys;
+
+  KycSession.findOneAndUpdate = async () => updated;
+  Verification.findByUserIdAndType = async () => null;
+  kycVaultStorage.deleteObjects = async (keys) => {
+    deletedKeys = keys;
+  };
+
+  try {
+    const result = await promoteToVisibleFailed({
+      _id: 'session-1',
+      userId: 'user-1',
+    });
+
+    assert.equal(result, updated);
+    assert.equal(deletedKeys, undefined);
+  } finally {
+    KycSession.findOneAndUpdate = originals.findOneAndUpdate;
+    Verification.findByUserIdAndType = originals.findByUserIdAndType;
+    kycVaultStorage.deleteObjects = originals.deleteObjects;
   }
 });
 

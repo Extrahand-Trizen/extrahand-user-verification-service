@@ -14,8 +14,6 @@ const Verification = require('../models/Verification');
 
 const userService = require('./userService');
 
-const kycVaultStorage = require('./kycVaultStorage');
-
 const logger = require('../config/logger');
 
 const { redactForLog } = require('../utils/loggerRedaction');
@@ -273,12 +271,6 @@ async function promoteToVisibleFailed(session) {
 
 
 
-  const keys = [updated.ocr?.frontImageKey, updated.ocr?.backImageKey].filter(Boolean);
-
-  await kycVaultStorage.deleteObjects(keys);
-
-
-
   logger.info('OCR lazy visibility: promoted to failed', redactForLog({
 
     verificationId: updated.verification_id,
@@ -382,4 +374,3 @@ module.exports = {
   processDueReviewVisibility,
   syncVerifiedAadhaarProfile,
 };
-
