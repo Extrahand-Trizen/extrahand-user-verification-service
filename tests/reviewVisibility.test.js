@@ -45,12 +45,12 @@ test('computeImagePurgeAt schedules successful image cleanup using configured ho
   assert.ok(Number.isFinite(at.getTime()));
 });
 
-test('computeImagePurgeAt schedules failed image cleanup using configured days', () => {
+test('computeImagePurgeAt schedules cancelled image cleanup using configured days', () => {
   const now = new Date('2026-01-01T00:00:00.000Z');
   const at = computeImagePurgeAt(false, now);
   assert.equal(
     at.getTime(),
-    now.getTime() + OCR_REVIEW_CONFIG.imageRetentionDaysFailure * 24 * 60 * 60 * 1000,
+    now.getTime() + OCR_REVIEW_CONFIG.imageRetentionDaysCancelled * 24 * 60 * 60 * 1000,
   );
   assert.ok(Number.isFinite(at.getTime()));
 });

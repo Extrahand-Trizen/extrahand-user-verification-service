@@ -46,9 +46,11 @@ const OCR_REVIEW_CONFIG = {
 
 
 
-  /** Image retention after failed OCR (days) — kept for ops/admin review */
-
-  imageRetentionDaysFailure: parseIntEnv('OCR_IMAGE_RETENTION_DAYS_FAILURE', 20),
+  /** Image retention after a user-cancelled OCR session (days) */
+  imageRetentionDaysCancelled: parseIntEnv(
+    'OCR_IMAGE_RETENTION_DAYS_CANCELLED',
+    parseIntEnv('OCR_IMAGE_RETENTION_DAYS_FAILURE', 20),
+  ),
 
 
 
@@ -119,7 +121,7 @@ function computeVisibleFailureAt(now = new Date()) {
 function computeImagePurgeAt(success, now = new Date()) {
   const retentionMs = success
     ? OCR_REVIEW_CONFIG.imageRetentionHoursSuccess * 60 * 60 * 1000
-    : OCR_REVIEW_CONFIG.imageRetentionDaysFailure * 24 * 60 * 60 * 1000;
+    : OCR_REVIEW_CONFIG.imageRetentionDaysCancelled * 24 * 60 * 60 * 1000;
   return new Date(now.getTime() + retentionMs);
 }
 
