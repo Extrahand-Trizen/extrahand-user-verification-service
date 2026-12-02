@@ -91,6 +91,26 @@ test('validateOcrMappedResult rejects forged', () => {
   assert.equal(result.code, 'FRAUD_HARD_REJECT');
 });
 
+test('validateOcrMappedResult treats string false fraud flags as not flagged', () => {
+  const raw = validOcrRaw();
+  raw.fraud_checks = {
+    is_screenshot: 'false',
+    is_photo_of_screen: 'false',
+    is_photo_imposed: 'false',
+    is_overwritten: 'false',
+    is_forged: 'false',
+  };
+  const mapped = mapOcrResponse(raw, 'front');
+  const result = validateOcrMappedResult(mapped);
+  assert.equal(result.accepted, true);
+  assert.equal(mapped.fraudSummary.is_forged, false);
+
+  raw.fraud_checks.is_forged = 'true';
+  const flaggedResult = validateOcrMappedResult(mapOcrResponse(raw, 'front'));
+  assert.equal(flaggedResult.accepted, false);
+  assert.equal(flaggedResult.code, 'FRAUD_HARD_REJECT');
+});
+
 test('validateOcrMappedResult accepts front identity when optional face signals are absent', () => {
   const raw = validOcrRaw();
   delete raw.quality_checks.face_present;

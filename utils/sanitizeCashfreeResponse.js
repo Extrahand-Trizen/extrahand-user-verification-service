@@ -116,16 +116,24 @@ function logCashfreeResponseToTerminal(raw, context = {}) {
   console.log('==========================================\n');
 }
 
+function normalizeCheckFlag(value) {
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (['false', '0', 'no', 'off'].includes(normalized)) return false;
+  }
+  return Boolean(value);
+}
+
 /**
  * Extract safe fraud summary booleans only.
  */
 function extractFraudSummary(fraudChecks = {}) {
   return {
-    is_screenshot: !!fraudChecks.is_screenshot,
-    is_photo_of_screen: !!fraudChecks.is_photo_of_screen,
-    is_photo_imposed: !!fraudChecks.is_photo_imposed,
-    is_overwritten: !!fraudChecks.is_overwritten,
-    is_forged: !!fraudChecks.is_forged,
+    is_screenshot: normalizeCheckFlag(fraudChecks.is_screenshot),
+    is_photo_of_screen: normalizeCheckFlag(fraudChecks.is_photo_of_screen),
+    is_photo_imposed: normalizeCheckFlag(fraudChecks.is_photo_imposed),
+    is_overwritten: normalizeCheckFlag(fraudChecks.is_overwritten),
+    is_forged: normalizeCheckFlag(fraudChecks.is_forged),
   };
 }
 
@@ -134,15 +142,15 @@ function extractFraudSummary(fraudChecks = {}) {
  */
 function extractQualitySummary(qualityChecks = {}) {
   return {
-    blur: !!qualityChecks.blur,
-    glare: !!qualityChecks.glare,
-    partially_present: !!(
+    blur: normalizeCheckFlag(qualityChecks.blur),
+    glare: normalizeCheckFlag(qualityChecks.glare),
+    partially_present: normalizeCheckFlag(
       qualityChecks.partially_present ?? qualityChecks.partial_document
     ),
-    obscured: !!qualityChecks.obscured,
-    face_present: !!qualityChecks.face_present,
-    face_clear: !!qualityChecks.face_clear,
-    qr_present: !!qualityChecks.qr_present,
+    obscured: normalizeCheckFlag(qualityChecks.obscured),
+    face_present: normalizeCheckFlag(qualityChecks.face_present),
+    face_clear: normalizeCheckFlag(qualityChecks.face_clear),
+    qr_present: normalizeCheckFlag(qualityChecks.qr_present),
   };
 }
 
