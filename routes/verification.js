@@ -381,6 +381,7 @@ router.post('/aadhaar/verify', serviceAuthMiddleware, async (req, res) => {
             reason: frontValidation.rejectReason,
             code: frontValidation.code,
             verificationStatus: frontOcr.mapped?.verificationStatus,
+            fraudSummary: frontOcr.mapped?.fraudSummary,
           });
           return res.status(400).json(errorResponse(
             frontValidation.rejectReason || 'Front Aadhaar card image could not be verified',
@@ -397,6 +398,7 @@ router.post('/aadhaar/verify', serviceAuthMiddleware, async (req, res) => {
             reason: backValidation.rejectReason,
             code: backValidation.code,
             verificationStatus: backOcr.mapped?.verificationStatus,
+            fraudSummary: backOcr.mapped?.fraudSummary,
           });
           return res.status(400).json(errorResponse(
             backValidation.rejectReason || 'Back Aadhaar card image could not be verified',
@@ -2451,4 +2453,3 @@ router.post('/bulk-store', serviceAuthMiddleware, async (req, res) => {
 });
 
 module.exports = router;
-
