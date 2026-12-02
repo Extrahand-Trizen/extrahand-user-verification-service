@@ -296,7 +296,7 @@ async function failSession(session, reason, code) {
 
     ...session.ocr,
 
-    purgeScheduledAt: computeImagePurgeAt(false),
+    purgeScheduledAt: undefined,
 
   };
 

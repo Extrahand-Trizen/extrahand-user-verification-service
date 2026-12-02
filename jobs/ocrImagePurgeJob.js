@@ -2,17 +2,22 @@ const KycSession = require('../models/KycSession');
 const kycVaultStorage = require('../services/kycVaultStorage');
 const logger = require('../config/logger');
 
-async function purgeDueOcrImages() {
-  const now = new Date();
-  const sessions = await KycSession.find({
+function buildPurgeQuery(now) {
+  return {
     sessionType: 'aadhaar_ocr',
+    internalStatus: { $ne: 'failed' },
     'ocr.purgeScheduledAt': { $lte: now },
     'ocr.imagesPurgedAt': { $exists: false },
     $or: [
       { 'ocr.frontImageKey': { $exists: true, $ne: null } },
       { 'ocr.backImageKey': { $exists: true, $ne: null } },
     ],
-  }).limit(100);
+  };
+}
+
+async function purgeDueOcrImages() {
+  const now = new Date();
+  const sessions = await KycSession.find(buildPurgeQuery(now)).limit(100);
 
   let purged = 0;
 
@@ -37,4 +42,4 @@ async function purgeDueOcrImages() {
   return { purged };
 }
 
-module.exports = { purgeDueOcrImages };
+module.exports = { purgeDueOcrImages, buildPurgeQuery };
