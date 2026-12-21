@@ -42,7 +42,8 @@ const logger = winston.createLogger({
       filename: path.join(logsDir, 'combined.log'),
       maxsize: 5242880, // 5MB
       maxFiles: 5,
-    })
+    }),
+    new winston.transports.Console()
   ],
   // Handle uncaught exceptions
   exceptionHandlers: [
@@ -61,16 +62,6 @@ const logger = winston.createLogger({
     })
   ]
 });
-
-// Add console transport for non-production environments
-if (process.env.NODE_ENV !== 'production') {
-  logger.add(new winston.transports.Console({
-    format: winston.format.combine(
-      winston.format.colorize(),
-      winston.format.simple()
-    )
-  }));
-}
 
 module.exports = logger;
 

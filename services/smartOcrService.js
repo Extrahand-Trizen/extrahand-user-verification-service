@@ -131,7 +131,6 @@ class SmartOcrService {
       logger.error('Smart OCR Cashfree error', redactForLog({
         status,
         code: cfBody?.code || err.code,
-        message: cfBody?.message || err.message,
         type: cfBody?.type,
         side,
       }));

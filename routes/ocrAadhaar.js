@@ -10,7 +10,10 @@ const { ocrRateLimitMiddleware } = require('../middleware/ocrRateLimit');
 const ocrSessionService = require('../services/ocrSessionService');
 const { successResponse, errorResponse } = require('../utils/helpers');
 const logger = require('../config/logger');
-const { redactForLog } = require('../utils/loggerRedaction');
+const {
+  getHttpStatus,
+  getProviderCode,
+} = require('../utils/verificationLogMetadata');
 
 const FEATURE_OCR = process.env.FEATURE_AADHAAR_OCR === 'true';
 
@@ -84,7 +87,10 @@ router.post('/aadhaar/ocr/initiate', async (req, res) => {
       )
     );
   } catch (error) {
-    logger.error('OCR initiate error', redactForLog({ error: error.message, code: error.code }));
+    logger.error('OCR initiate error', {
+      httpStatus: getHttpStatus(error.statusCode),
+      providerCode: getProviderCode(error.code),
+    });
     const status = error.statusCode || 500;
     return res.status(status).json(
       errorResponse(error.message, 'Could not start OCR verification', error.code)
@@ -117,7 +123,10 @@ router.post('/aadhaar/ocr/front', upload.single('file'), async (req, res) => {
       : 'Front image processed';
     return res.json(successResponse(data, message));
   } catch (error) {
-    logger.error('OCR front upload error', redactForLog({ error: error.message, code: error.code }));
+    logger.error('OCR front upload error', {
+      httpStatus: getHttpStatus(error.statusCode),
+      providerCode: getProviderCode(error.code),
+    });
     const status = error.statusCode || 500;
     return res.status(status).json(
       errorResponse(error.message, 'Front image processing failed', error.code)
@@ -152,7 +161,10 @@ router.post('/aadhaar/ocr/back', upload.single('file'), async (req, res) => {
         : 'Back image processed — under review';
     return res.json(successResponse(data, message));
   } catch (error) {
-    logger.error('OCR back upload error', redactForLog({ error: error.message, code: error.code }));
+    logger.error('OCR back upload error', {
+      httpStatus: getHttpStatus(error.statusCode),
+      providerCode: getProviderCode(error.code),
+    });
     const status = error.statusCode || 500;
     return res.status(status).json(
       errorResponse(error.message, 'Back image processing failed', error.code)

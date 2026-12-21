@@ -205,7 +205,7 @@ function validateEnv() {
       `   Verification test mode: ${isVerificationTestMode(env) ? '🧪 ON (mock Smart OCR)' : 'off'}`,
     );
     console.log(`   Cashfree Environment: ${env.CASHFREE_ENV}`);
-    console.log(`   Cashfree Base URL: ${getCashfreeBaseUrl(env)}`);
+    console.log(`   Cashfree Base URL configured: ${Boolean(getCashfreeBaseUrl(env))}`);
     console.log(`   MongoDB: ${env.MONGODB_URI ? 'Configured' : 'Not configured (in-memory fallback)'}`);
     console.log(`   DigiLocker Redirect: ${env.DIGILOCKER_REDIRECT_URL || 'Not configured'}`);
     console.log('   Feature Flags:');

@@ -77,12 +77,14 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(mongoSanitize());
 
 // Logging middleware
+const skipHealthCheckLogs = req => req.path === '/health';
 if (env.NODE_ENV === 'production') {
   app.use(morgan('combined', {
+    skip: skipHealthCheckLogs,
     stream: { write: message => logger.info(message.trim()) }
   }));
 } else {
-  app.use(morgan('dev'));
+  app.use(morgan('dev', { skip: skipHealthCheckLogs }));
 }
 
 // Health check endpoint

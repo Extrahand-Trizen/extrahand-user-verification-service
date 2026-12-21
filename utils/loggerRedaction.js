@@ -17,6 +17,23 @@ const SENSITIVE_KEYS = [
   'document_fields',
   'qr_details',
   'ocrPayload',
+  'license',
+  'driving_license',
+  'dl_number',
+  'dob',
+  'dateofbirth',
+  'phone',
+  'mobile',
+  'otp',
+  'secret',
+  'authorization',
+  'token',
+  'password',
+  'clientid',
+  'apikey',
+  'bankaccount',
+  'accountnumber',
+  'ifsc',
 ];
 
 function redactValue(key, value) {

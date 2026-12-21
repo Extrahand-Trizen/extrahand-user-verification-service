@@ -57,11 +57,36 @@ test('sanitizeCashfreeResponse redacts uid and photo_link', () => {
 test('formatCashfreeResponseForLog exposes response shape without logging unknown values', () => {
   const formatted = formatCashfreeResponseForLog({
     reference_id: 'provider-ref',
+    verification_id: 'verification-ref',
+    document_fields: {
+      name: 'NAME-SECRET',
+      dob: 'DOB-SECRET',
+      phone: 'PHONE-SECRET',
+      driving_license_number: 'DL-SECRET',
+      address: 'ADDRESS-SECRET',
+    },
     result: { status_code: 'NO_DATA', sensitive_value: 'do-not-log' },
   });
-  assert.deepEqual(formatted.responseShape.topLevelKeys, ['reference_id', 'result']);
+  assert.deepEqual(formatted.responseShape.topLevelKeys, [
+    'reference_id',
+    'verification_id',
+    'document_fields',
+    'result',
+  ]);
   assert.deepEqual(formatted.responseShape.resultKeys, ['status_code', 'sensitive_value']);
-  assert.ok(!JSON.stringify(formatted).includes('do-not-log'));
+  const serialized = JSON.stringify(formatted);
+  for (const value of [
+    'do-not-log',
+    'NAME-SECRET',
+    'DOB-SECRET',
+    'PHONE-SECRET',
+    'DL-SECRET',
+    'ADDRESS-SECRET',
+  ]) {
+    assert.ok(!serialized.includes(value));
+  }
+  assert.equal(formatted.verification_id, 'verification-ref');
+  assert.equal(formatted.reference_id, 'provider-ref');
 });
 
 test('validateOcrMappedResult warns rather than rejects on a provider blur flag', () => {

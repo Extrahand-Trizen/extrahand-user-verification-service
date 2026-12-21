@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const axios = require('axios');
+const logger = require('../config/logger');
 const userService = require('../services/userService');
 
 test('updateAadhaarVerificationStatus uses service auth and confirms the saved profile', async () => {
@@ -90,5 +91,81 @@ test('getUserProfile uses the service-authenticated internal profile route', asy
     axios.get = originalGet;
     userService.baseURL = originalBaseURL;
     userService.serviceAuthToken = originalToken;
+  }
+});
+
+test('verification service logs do not include sensitive profile or provider data', async () => {
+  const originalPatch = axios.patch;
+  const originalBaseURL = userService.baseURL;
+  const originalToken = userService.serviceAuthToken;
+  const originalInfo = logger.info;
+  const originalError = logger.error;
+  const logs = [];
+  const sensitiveValues = [
+    'DL-SECRET-123',
+    'DOB-SECRET',
+    'PHONE-SECRET',
+    'AADHAAR-SECRET',
+    'KYC-RESPONSE-SECRET',
+    'PROVIDER-ERROR-SECRET',
+  ];
+
+  userService.baseURL = 'https://user-service.example';
+  userService.serviceAuthToken = 'service-secret';
+  logger.info = (message, metadata) => logs.push({ message, metadata });
+  logger.error = (message, metadata) => logs.push({ message, metadata });
+  axios.patch = async (url, payload) => {
+    if (url.endsWith('/verification/aadhaar')) {
+      return {
+        status: 200,
+        data: {
+          success: true,
+          profile: {
+            isAadhaarVerified: true,
+            phone: 'PHONE-SECRET',
+            dob: 'DOB-SECRET',
+          },
+        },
+      };
+    }
+
+    if (url.endsWith('/verification/pan')) {
+      const error = new Error('PROVIDER-ERROR-SECRET');
+      error.response = {
+        status: 502,
+        data: { message: 'KYC-RESPONSE-SECRET' },
+      };
+      throw error;
+    }
+
+    return {
+      status: 200,
+      data: { profile: payload },
+    };
+  };
+
+  try {
+    await userService.updateAadhaarVerificationStatus('user-1', {
+      drivingLicenseNumber: 'DL-SECRET-123',
+      dob: 'DOB-SECRET',
+      phone: 'PHONE-SECRET',
+      aadhaarNumber: 'AADHAAR-SECRET',
+    });
+    await userService.updatePANVerificationStatus('user-1');
+    await userService.updateUserProfile('user-1', {
+      phone: 'PHONE-SECRET',
+      aadhaarNumber: 'AADHAAR-SECRET',
+    });
+
+    const serializedLogs = JSON.stringify(logs);
+    for (const value of sensitiveValues) {
+      assert.ok(!serializedLogs.includes(value), `log output contains ${value}`);
+    }
+  } finally {
+    axios.patch = originalPatch;
+    userService.baseURL = originalBaseURL;
+    userService.serviceAuthToken = originalToken;
+    logger.info = originalInfo;
+    logger.error = originalError;
   }
 });

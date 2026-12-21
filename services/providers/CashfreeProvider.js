@@ -4,6 +4,13 @@ const { randomUUID } = require('node:crypto');
 const logger = require('../../config/logger');
 const { getCashfreeBaseUrl } = require('../../config/env');
 const { retryWithBackoff } = require('../../utils/errorHandler');
+const {
+  getHttpStatus,
+  getProviderCode,
+  getProviderStatus,
+  getRequestDurationMs,
+  getVerificationReferenceId,
+} = require('../../utils/verificationLogMetadata');
 
 function getCashfreeFailureMessage(data) {
   const candidates = [
@@ -18,17 +25,6 @@ function getCashfreeFailureMessage(data) {
     data?.data?.message,
   ];
   return candidates.find((value) => typeof value === 'string' && value.trim())?.trim();
-}
-
-function redactDrivingLicenseFailureMessage(message, licenseNumber, dateOfBirth) {
-  let redacted = String(message || 'Driving license verification failed');
-  for (const value of [licenseNumber, dateOfBirth]) {
-    if (value) {
-      const escaped = String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      redacted = redacted.replace(new RegExp(escaped, 'gi'), '[REDACTED]');
-    }
-  }
-  return redacted.slice(0, 500);
 }
 
 /**
@@ -55,7 +51,6 @@ class CashfreeProvider extends BaseVerificationProvider {
 
     logger.info('✅ CashfreeProvider initialized', {
       environment: this.environment,
-      baseUrl: this.baseUrl,
       hasClientId: !!this.clientId,
       hasClientSecret: !!this.clientSecret
     });
@@ -171,8 +166,8 @@ class CashfreeProvider extends BaseVerificationProvider {
             if (errorMsg.toLowerCase().includes('otp generated')) {
               logger.warn('⚠️ [Cashfree] OTP already generated (sandbox mode) - proceeding with test OTP', {
                 aadhaarNumber: this.maskAadhaar(aadhaarNumber),
-                testOtp: this.testOtp,
-                errorData
+                status: 409,
+                providerCode: getProviderCode(errorData.code || errorData.error_code)
               });
               
               // Try to extract ref_id from error response, or use numeric timestamp
@@ -199,9 +194,12 @@ class CashfreeProvider extends BaseVerificationProvider {
           }
 
           logger.error('❌ [Cashfree] OTP generation error', {
-            error: error.message,
-            response: error.response?.data,
-            status: error.response?.status,
+            providerCode: getProviderCode(
+              error.response?.data?.code ||
+              error.response?.data?.error_code ||
+              error.code
+            ),
+            httpStatus: getHttpStatus(error.response?.status),
             environment: this.environment
           });
 
@@ -341,10 +339,13 @@ class CashfreeProvider extends BaseVerificationProvider {
           }
         } catch (error) {
           logger.error('❌ [Cashfree] OTP verification error', {
-            error: error.message,
-            refId,
-            response: error.response?.data,
-            status: error.response?.status
+            verificationReferenceId: getVerificationReferenceId(refId),
+            providerCode: getProviderCode(
+              error.response?.data?.code ||
+              error.response?.data?.error_code ||
+              error.code
+            ),
+            httpStatus: getHttpStatus(error.response?.status)
           });
 
           // Extract error message from response
@@ -413,10 +414,13 @@ class CashfreeProvider extends BaseVerificationProvider {
           }
         } catch (error) {
           logger.error('❌ [Cashfree] OTP resend error', {
-            error: error.message,
-            refId,
-            response: error.response?.data,
-            status: error.response?.status
+            verificationReferenceId: getVerificationReferenceId(refId),
+            providerCode: getProviderCode(
+              error.response?.data?.code ||
+              error.response?.data?.error_code ||
+              error.code
+            ),
+            httpStatus: getHttpStatus(error.response?.status)
           });
 
           // Extract error message from response
@@ -540,26 +544,40 @@ class CashfreeProvider extends BaseVerificationProvider {
         { maxRetries: 3, initialDelay: 1000, backoffMultiplier: 2 }
       );
     } catch (error) {
+      const responseData = error.response?.data;
       logger.error('❌ [Cashfree] PAN verification error', {
-        error: error.message,
-        status: error.statusCode || error.response?.status,
-        response: error.response?.data
+        providerCode: getProviderCode(
+          responseData?.code || responseData?.error_code || error.code
+        ),
+        httpStatus: getHttpStatus(error.response?.status || error.statusCode)
       });
       throw error;
     }
   }
 
-  async verifyDrivingLicense(licenseNumber, dateOfBirth) {
+  async verifyDrivingLicense(licenseNumber, dateOfBirth, requestCorrelationId) {
     const normalizedNumber = String(licenseNumber || '').toUpperCase().replace(/[\s-]/g, '');
     if (!normalizedNumber || !dateOfBirth) {
       throw new Error('Driving license number and date of birth are required');
     }
 
+    const correlationId =
+      typeof requestCorrelationId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestCorrelationId)
+        ? requestCorrelationId.toLowerCase()
+        : randomUUID();
+    const verificationId = `dl_${correlationId}`;
+    const requestStartedAt = Date.now();
+
+    logger.info('Cashfree driving license verification request started', {
+      correlationId,
+    });
+
     try {
       const response = await axios.post(
         `${this.baseUrl}/driving-license`,
         {
-          verification_id: `dl_${randomUUID()}`,
+          verification_id: verificationId,
           dl_number: normalizedNumber,
           dob: dateOfBirth,
         },
@@ -568,6 +586,14 @@ class CashfreeProvider extends BaseVerificationProvider {
 
       const data = response.data || {};
       const status = String(data.license_status || data.status || '').toUpperCase();
+      logger.info('Cashfree driving license verification response received', {
+        correlationId,
+        verificationReferenceId: getVerificationReferenceId(data, verificationId),
+        providerStatus: getProviderStatus(data),
+        httpStatus: getHttpStatus(response.status),
+        requestDurationMs: getRequestDurationMs(requestStartedAt),
+      });
+
       const isValid =
         data.valid === true ||
         String(data.valid).toLowerCase() === 'true' ||
@@ -593,15 +619,12 @@ class CashfreeProvider extends BaseVerificationProvider {
       };
     } catch (error) {
       const responseData = error.response?.data;
-      const providerMessage = getCashfreeFailureMessage(responseData);
-      logger.error('❌ [Cashfree] Driving license verification error', {
-        error: redactDrivingLicenseFailureMessage(
-          providerMessage || error.message,
-          normalizedNumber,
-          dateOfBirth,
-        ),
-        providerCode: responseData?.code || responseData?.error_code,
-        status: error.statusCode || error.response?.status,
+      logger.error('Cashfree driving license verification request failed', {
+            correlationId,
+            verificationReferenceId: getVerificationReferenceId(responseData, verificationId),
+            providerStatus: getProviderStatus(responseData),
+            httpStatus: getHttpStatus(error.response?.status),
+            requestDurationMs: getRequestDurationMs(requestStartedAt),
       });
       throw error;
     }
@@ -706,10 +729,12 @@ class CashfreeProvider extends BaseVerificationProvider {
         { maxRetries: 3, initialDelay: 1000, backoffMultiplier: 2 }
       );
     } catch (error) {
+      const responseData = error.response?.data;
       logger.error('❌ [Cashfree] GSTIN verification error', {
-        error: error.message,
-        status: error.statusCode || error.response?.status,
-        response: error.response?.data
+        providerCode: getProviderCode(
+          responseData?.code || responseData?.error_code || error.code
+        ),
+        httpStatus: getHttpStatus(error.response?.status || error.statusCode)
       });
       throw error;
     }
@@ -870,10 +895,12 @@ class CashfreeProvider extends BaseVerificationProvider {
         { maxRetries: 3, initialDelay: 1000, backoffMultiplier: 2 }
       );
     } catch (error) {
+      const responseData = error.response?.data;
       logger.error('❌ [Cashfree] Bank verification error', {
-        error: error.message,
-        status: error.response?.status,
-        response: error.response?.data
+        providerCode: getProviderCode(
+          responseData?.code || responseData?.error_code || error.code
+        ),
+        httpStatus: getHttpStatus(error.response?.status)
       });
       const errorMsg = error.response?.data?.message || error.response?.data?.error || error.message || 'Bank account verification failed';
       return {

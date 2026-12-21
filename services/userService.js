@@ -47,8 +47,6 @@ class UserService {
       }
 
       logger.info('📞 [USER SERVICE] Calling User Service to update Aadhaar verification', {
-        userId,
-        url,
         method: 'PATCH',
         fields: Object.keys(requestPayload),
       });
@@ -75,9 +73,7 @@ class UserService {
         const errorMessage =
           response.data?.error || 'User Service did not confirm the Aadhaar verification update';
         logger.error('❌ [USER SERVICE] Aadhaar verification update was not confirmed', {
-          userId,
           status: response.status,
-          error: errorMessage,
         });
         return {
           success: false,
@@ -87,9 +83,7 @@ class UserService {
       }
 
       logger.info('✅ [USER SERVICE] User Service updated Aadhaar verification status', {
-        userId,
         status: response.status,
-        statusText: response.statusText,
         isAadhaarVerified: savedProfile.isAadhaarVerified,
       });
 
@@ -99,12 +93,7 @@ class UserService {
       };
     } catch (error) {
       logger.error('❌ [USER SERVICE] Failed to update User Service with Aadhaar verification', {
-        userId,
-        error: error.message,
         status: error.response?.status,
-        statusText: error.response?.statusText,
-        responseData: error.response?.data,
-        requestUrl: url,
       });
 
       return {
@@ -136,10 +125,8 @@ class UserService {
       };
 
       logger.info('📞 [USER SERVICE] Calling User Service to update PAN verification', {
-        userId,
-        url,
         method: 'PATCH',
-        payload: requestPayload
+        fields: Object.keys(requestPayload)
       });
 
       const response = await axios.patch(
@@ -158,9 +145,7 @@ class UserService {
       );
 
       logger.info('✅ [USER SERVICE] User Service updated PAN verification status', {
-        userId,
-        status: response.status,
-        responseData: response.data
+        status: response.status
       });
 
       return {
@@ -169,10 +154,7 @@ class UserService {
       };
     } catch (error) {
       logger.error('❌ [USER SERVICE] Failed to update User Service with PAN verification', {
-        userId,
-        error: error.message,
-        status: error.response?.status,
-        responseData: error.response?.data
+        status: error.response?.status
       });
 
       return {
@@ -204,10 +186,8 @@ class UserService {
       };
       
       logger.info('📞 [USER SERVICE] Calling User Service to update bank verification', {
-        userId,
-        url,
         method: 'PATCH',
-        payload: requestPayload
+        fields: Object.keys(requestPayload)
       });
 
       const response = await axios.patch(
@@ -226,9 +206,7 @@ class UserService {
       );
 
       logger.info('✅ [USER SERVICE] User Service updated bank verification status', {
-        userId,
-        status: response.status,
-        responseData: response.data
+        status: response.status
       });
 
       return {
@@ -237,10 +215,7 @@ class UserService {
       };
     } catch (error) {
       logger.error('❌ [USER SERVICE] Failed to update User Service with bank verification', {
-        userId,
-        error: error.message,
-        status: error.response?.status,
-        responseData: error.response?.data
+        status: error.response?.status
       });
 
       return {
@@ -272,10 +247,8 @@ class UserService {
       };
       
       logger.info('📞 [USER SERVICE] Calling User Service to update email verification', {
-        userId,
-        url,
         method: 'PATCH',
-        payload: requestPayload
+        fields: Object.keys(requestPayload)
       });
 
       const response = await axios.patch(
@@ -294,9 +267,7 @@ class UserService {
       );
 
       logger.info('✅ [USER SERVICE] User Service updated email verification status', {
-        userId,
-        status: response.status,
-        responseData: response.data
+        status: response.status
       });
 
       return {
@@ -305,10 +276,7 @@ class UserService {
       };
     } catch (error) {
       logger.error('❌ [USER SERVICE] Failed to update User Service with email verification', {
-        userId,
-        error: error.message,
-        status: error.response?.status,
-        responseData: error.response?.data
+        status: error.response?.status
       });
 
       return {
@@ -334,10 +302,8 @@ class UserService {
       const url = `${this.baseURL}/api/v1/profiles/${userId}`;
       
       logger.info('📞 [USER SERVICE] Calling User Service to update profile', {
-        userId,
-        url,
         method: 'PATCH',
-        payload: updateData
+        fields: Object.keys(updateData)
       });
 
       const response = await axios.patch(
@@ -356,9 +322,7 @@ class UserService {
       );
 
       logger.info('✅ [USER SERVICE] User profile updated', {
-        userId,
-        status: response.status,
-        responseData: response.data
+        status: response.status
       });
 
       return {
@@ -367,10 +331,7 @@ class UserService {
       };
     } catch (error) {
       logger.error('❌ [USER SERVICE] Failed to update user profile', {
-        userId,
-        error: error.message,
-        status: error.response?.status,
-        responseData: error.response?.data
+        status: error.response?.status
       });
 
       return {
@@ -410,10 +371,7 @@ class UserService {
       };
     } catch (error) {
       logger.error('❌ Failed to get user profile from User Service', {
-        userId,
-        error: error.message,
         status: error.response?.status,
-        responseData: error.response?.data,
       });
 
       return {

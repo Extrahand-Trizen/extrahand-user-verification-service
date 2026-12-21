@@ -4,6 +4,10 @@
  */
 
 const { maskFromLastFour, maskNameForLog, maskAadhaarNumber } = require('./masking');
+const {
+  getProviderStatus,
+  getVerificationReferenceId,
+} = require('./verificationLogMetadata');
 
 const REDACTED = '[redacted]';
 
@@ -57,7 +61,7 @@ function objectKeys(value) {
 }
 
 /**
- * Full Cashfree OCR body safe for terminal logs (keeps name/dob/address; masks UID).
+ * Summarize a Cashfree OCR response without logging extracted KYC values.
  * @param {object} raw
  */
 function formatCashfreeResponseForLog(raw) {
@@ -77,15 +81,21 @@ function formatCashfreeResponseForLog(raw) {
       resultKeys: objectKeys(raw.result),
       payloadKeys: objectKeys(raw.payload),
     },
-    verification_id: raw.verification_id || raw.verificationId || null,
-    verification_status: raw.verification_status || raw.verificationStatus || null,
-    provider_status: raw.status || null,
+    verification_id: getVerificationReferenceId({
+      verification_id: raw.verification_id || raw.verificationId,
+    }),
+    verification_status: getProviderStatus({
+      status: raw.verification_status || raw.verificationStatus,
+    }),
+    provider_status: getProviderStatus(raw),
     document_type: raw.document_type || raw.documentType || null,
-    reference_id: raw.reference_id || raw.ref_id || raw.referenceId || null,
-    document_fields: redactOcrObject(docFields),
-    qr_details: redactOcrObject(qr),
-    fraud_checks: fraud,
-    quality_checks: quality,
+    reference_id: getVerificationReferenceId({
+      reference_id: raw.reference_id || raw.ref_id || raw.referenceId,
+    }),
+    document_field_names: objectKeys(docFields),
+    qr_field_names: objectKeys(qr),
+    fraud_summary: extractFraudSummary(fraud),
+    quality_summary: extractQualitySummary(quality),
   };
 }
 

@@ -15,6 +15,13 @@ const { validateOcrMappedResult, validateFrontBackConsistency } = require('../se
 const { successResponse, errorResponse, getClientIp } = require('../utils/helpers');
 const logger = require('../config/logger');
 const axios = require('axios');
+const {
+  getHttpStatus,
+  getProviderCode,
+  getProviderStatus,
+  getRequestDurationMs,
+  getVerificationReferenceId,
+} = require('../utils/verificationLogMetadata');
 
 // =====================================================
 // FEATURE FLAGS
@@ -468,10 +475,8 @@ router.post('/aadhaar/verify', serviceAuthMiddleware, async (req, res) => {
       }
     } catch (cfErr) {
       logger.warn('⚠️ Cashfree Aadhaar verification error', {
-        userId,
-        error: cfErr.message,
-        statusCode: cfErr.statusCode,
-        code: cfErr.code,
+        httpStatus: getHttpStatus(cfErr.statusCode || cfErr.response?.status),
+        providerCode: getProviderCode(cfErr.code || cfErr.response?.data?.code),
       });
       const statusCode = cfErr.statusCode || (cfErr.code === 'ECONNABORTED' || cfErr.code === 'ETIMEDOUT' ? 504 : 400);
       return res.status(statusCode >= 400 ? statusCode : 500).json(errorResponse(
@@ -545,7 +550,10 @@ router.post('/aadhaar/verify', serviceAuthMiddleware, async (req, res) => {
       backData: result.backData,
     }, 'Aadhaar document Smart OCR verified successfully'));
   } catch (error) {
-    logger.error('❌ Error in /aadhaar/verify', { error: error.message });
+    logger.error('❌ Error in /aadhaar/verify', {
+      httpStatus: getHttpStatus(error.statusCode || error.response?.status),
+      providerCode: getProviderCode(error.code || error.response?.data?.code),
+    });
     return res.status(500).json(errorResponse(error.message, 'Aadhaar verification failed'));
   }
 });
@@ -624,7 +632,10 @@ router.post('/aadhaar/otp/generate', serviceAuthMiddleware, async (req, res) => 
       message: otpResult.message || 'OTP sent successfully to registered mobile',
     }, 'Aadhaar OTP generated successfully'));
   } catch (error) {
-    logger.error('❌ Error in /aadhaar/otp/generate', { error: error.message });
+    logger.error('❌ Error in /aadhaar/otp/generate', {
+      httpStatus: getHttpStatus(error.statusCode || error.response?.status),
+      providerCode: getProviderCode(error.code || error.response?.data?.code),
+    });
     return res.status(error.statusCode || 500).json(errorResponse(error.message, 'Failed to generate Aadhaar OTP'));
   }
 });
@@ -720,7 +731,10 @@ router.post('/aadhaar/otp/verify', serviceAuthMiddleware, async (req, res) => {
     }, 'Aadhaar OTP verified'));
   } catch (error) {
     const errorMsg = error?.message || (typeof error === 'string' ? error : 'Aadhaar OTP verification failed');
-    logger.error('❌ Error in /aadhaar/otp/verify', { error: errorMsg });
+    logger.error('❌ Error in /aadhaar/otp/verify', {
+      httpStatus: getHttpStatus(error?.statusCode || error?.response?.status),
+      providerCode: getProviderCode(error?.code || error?.response?.data?.code),
+    });
     return res.status(error?.statusCode || 400).json(errorResponse(errorMsg, 'Aadhaar OTP verification failed'));
   }
 });
@@ -1989,7 +2003,28 @@ router.post('/face/liveness', serviceAuthMiddleware, async (req, res) => {
 });
 
 router.post('/driving-license/verify', serviceAuthMiddleware, async (req, res) => {
+  const requestStartedAt = Date.now();
+  const correlationId = crypto.randomUUID();
+  const logFailure = (httpStatus, providerData, level = 'warn') => {
+    const metadata = {
+      correlationId,
+      verificationReferenceId: getVerificationReferenceId(providerData),
+      providerStatus: getProviderStatus(providerData),
+      httpStatus: getHttpStatus(httpStatus),
+      requestDurationMs: getRequestDurationMs(requestStartedAt),
+    };
+
+    if (level === 'error') {
+      logger.error('Driving license verification failed', metadata);
+    } else {
+      logger.warn('Driving license verification failed', metadata);
+    }
+  };
+
+  logger.info('Driving license verification request received', { correlationId });
+
   if (!FEATURES.DRIVING_LICENSE) {
+    logFailure(503, null);
     return res.status(503).json(errorResponse(
       'Driving license verification is temporarily disabled',
       'This feature is currently unavailable',
@@ -2005,20 +2040,24 @@ router.post('/driving-license/verify', serviceAuthMiddleware, async (req, res) =
       : '';
 
     if (!userId) {
+      logFailure(400, null);
       return res.status(400).json(errorResponse('Missing required field: userId', 'User ID is required'));
     }
     if (!licenseNumber || !dateOfBirth) {
+      logFailure(400, null);
       return res.status(400).json(errorResponse(
         'Missing required fields: drivingLicenseNumber and dateOfBirth',
         'Driving license number and date of birth are required'
       ));
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth) || Number.isNaN(Date.parse(dateOfBirth))) {
+      logFailure(400, null);
       return res.status(400).json(errorResponse('Invalid dateOfBirth', 'Date of birth must use YYYY-MM-DD format'));
     }
 
     const provider = getVerificationProvider(process.env);
     if (typeof provider.verifyDrivingLicense !== 'function') {
+      logFailure(503, null);
       return res.status(503).json(errorResponse(
         'Driving license verification is not supported by the configured provider',
         'Driving license verification is not available'
@@ -2027,7 +2066,7 @@ router.post('/driving-license/verify', serviceAuthMiddleware, async (req, res) =
 
     let result;
     try {
-      result = await provider.verifyDrivingLicense(licenseNumber, dateOfBirth);
+      result = await provider.verifyDrivingLicense(licenseNumber, dateOfBirth, correlationId);
     } catch (providerError) {
       const providerMessage = getDrivingLicenseProviderMessage(providerError);
       await saveDrivingLicenseVerification({
@@ -2044,15 +2083,6 @@ router.post('/driving-license/verify', serviceAuthMiddleware, async (req, res) =
     const failureReason = result.success
       ? null
       : redactDrivingLicenseFailureMessage(result.message, licenseNumber, dateOfBirth);
-    if (!result.success) {
-      logger.warn('Driving license verification rejected by provider', {
-        userId,
-        provider: provider.providerName,
-        reason: failureReason,
-        status: result.data?.status,
-        providerCode: result.data?.code,
-      });
-    }
 
     const verification = await saveDrivingLicenseVerification({
       userId,
@@ -2065,11 +2095,20 @@ router.post('/driving-license/verify', serviceAuthMiddleware, async (req, res) =
     });
 
     if (!result.success) {
+      logFailure(422, result.data);
       return res.status(422).json(errorResponse(
         result.message || 'Driving license verification failed',
         result.message || 'We could not verify these details. Check the number and date of birth.'
       ));
     }
+
+    logger.info('Driving license verification succeeded', {
+      correlationId,
+      verificationReferenceId: getVerificationReferenceId(result.data?.referenceId),
+      providerStatus: getProviderStatus(result.data?.status),
+      httpStatus: 200,
+      requestDurationMs: getRequestDurationMs(requestStartedAt),
+    });
 
     return res.json(successResponse({
       verified: true,
@@ -2077,17 +2116,8 @@ router.post('/driving-license/verify', serviceAuthMiddleware, async (req, res) =
       verificationId: verification._id,
     }, 'Driving license verified successfully'));
   } catch (error) {
-    logger.error('Driving license verification failed', {
-      userId: req.headers['x-user-id'] || req.body.userId,
-      error: redactDrivingLicenseFailureMessage(
-        getDrivingLicenseProviderMessage(error),
-        req.body.drivingLicenseNumber,
-        req.body.dateOfBirth,
-      ),
-      providerCode: error.response?.data?.code || error.response?.data?.error_code,
-      status: error.statusCode || error.response?.status,
-    });
     const status = error.statusCode || error.response?.status || 500;
+    logFailure(status, error.response?.data, 'error');
     const message = getDrivingLicenseProviderMessage(error);
     return res.status(status).json(errorResponse(message, message));
   }
