@@ -1,3 +1,4 @@
+const drivingLicenseDiagnostics = require('../../utils/drivingLicenseDiagnostics');
 const BaseVerificationProvider = require('./BaseProvider');
 const axios = require('axios');
 const { randomUUID } = require('node:crypto');
@@ -586,20 +587,21 @@ class CashfreeProvider extends BaseVerificationProvider {
 
       const data = response.data || {};
       const status = String(data.license_status || data.status || '').toUpperCase();
-      logger.info('Cashfree driving license verification response received', {
-        correlationId,
-        verificationReferenceId: getVerificationReferenceId(data, verificationId),
-        providerStatus: getProviderStatus(data),
-        httpStatus: getHttpStatus(response.status),
-        requestDurationMs: getRequestDurationMs(requestStartedAt),
-      });
-
       const isValid =
         data.valid === true ||
         String(data.valid).toLowerCase() === 'true' ||
         status === 'VALID' ||
         status === 'ACTIVE';
       const failureMessage = getCashfreeFailureMessage(data);
+      logger.info('Cashfree driving license verification response received', {
+        correlationId,
+        ...drivingLicenseDiagnostics(response, !isValid, failureMessage),
+        verificationReferenceId: getVerificationReferenceId(data, verificationId),
+        providerStatus: getProviderStatus(data),
+        httpStatus: getHttpStatus(response.status),
+        requestDurationMs: getRequestDurationMs(requestStartedAt),
+      });
+
       return {
         success: isValid,
         message: isValid
@@ -620,11 +622,12 @@ class CashfreeProvider extends BaseVerificationProvider {
     } catch (error) {
       const responseData = error.response?.data;
       logger.error('Cashfree driving license verification request failed', {
-            correlationId,
-            verificationReferenceId: getVerificationReferenceId(responseData, verificationId),
-            providerStatus: getProviderStatus(responseData),
-            httpStatus: getHttpStatus(error.response?.status),
-            requestDurationMs: getRequestDurationMs(requestStartedAt),
+        correlationId,
+        verificationReferenceId: getVerificationReferenceId(responseData, verificationId),
+        providerStatus: getProviderStatus(responseData),
+        httpStatus: getHttpStatus(error.response?.status),
+        requestDurationMs: getRequestDurationMs(requestStartedAt),
+        ...drivingLicenseDiagnostics(error.response, true, getCashfreeFailureMessage(responseData)),
       });
       throw error;
     }

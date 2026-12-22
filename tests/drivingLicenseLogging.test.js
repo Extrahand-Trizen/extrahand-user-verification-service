@@ -49,11 +49,13 @@ test('Cashfree driving licence logs only safe request and outcome metadata', asy
       }
       const error = new Error('provider error with DL-SECRET-123 DOB-SECRET PHONE-SECRET');
       error.response = {
-        status: 502,
+        status: 422,
+        headers: { 'x-request-id': correlationId, 'x-client-secret': 'client-secret-value' },
         data: {
           status: 'REJECTED',
+          code: 'invalid_request',
           reference_id: 'provider-ref-failure',
-          message: 'DL-SECRET-123 DOB-SECRET PHONE-SECRET AADHAAR-SECRET',
+          message: 'verification_id error DL-SECRET-123 DOB-SECRET PHONE-SECRET AADHAAR-SECRET',
         },
       };
       throw error;
@@ -96,7 +98,10 @@ test('Cashfree driving licence logs only safe request and outcome metadata', asy
     assert.equal(outcomeLogs[0].metadata.providerStatus, 'ACTIVE');
     assert.equal(outcomeLogs[0].metadata.httpStatus, 200);
     assert.equal(outcomeLogs[1].metadata.providerStatus, 'REJECTED');
-    assert.equal(outcomeLogs[1].metadata.httpStatus, 502);
+    assert.equal(outcomeLogs[1].metadata.httpStatus, 422);
+    assert.equal(outcomeLogs[1].metadata.providerErrorCode, 'invalid_request');
+    assert.equal(outcomeLogs[1].metadata.providerErrorDescription, 'Verification ID error');
+    assert.equal(outcomeLogs[1].metadata.providerRequestId, correlationId);
     assert.ok(outcomeLogs.every((log) => log.metadata.requestDurationMs >= 0));
 
     const serializedLogs = JSON.stringify(logs);
@@ -108,4 +113,17 @@ test('Cashfree driving licence logs only safe request and outcome metadata', asy
     logger.info = originalInfo;
     logger.error = originalError;
   }
+});
+
+test('unrecognized provider fields cannot inject arbitrary text into diagnostics', () => {
+  const diagnostics = require('../utils/drivingLicenseDiagnostics');
+  const fields = diagnostics({
+    headers: { 'x-request-id': 'client-secret-value' },
+    data: { error: { code: 'DL-SECRET-123' } },
+  }, true, 'NAME-SECRET PHONE-SECRET');
+  assert.equal(fields.providerErrorDescription, 'Unclassified failure');
+  assert.match(fields.providerErrorCodeHash, /^[a-f0-9]{16}$/);
+  assert.equal(fields.providerRequestId, undefined);
+  assert.equal(fields.providerErrorCode, undefined);
+  assert.doesNotMatch(JSON.stringify(fields), /secret/i);
 });
